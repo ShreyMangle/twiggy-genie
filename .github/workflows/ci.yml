@@ -23,5 +23,5 @@ jobs:
           cd frontend
           npm ci || npm install
           npm run build
-      - name: Run unit, commerce, guardrail, and MCP tests
-        run: pytest tests/test_commerce_and_mcp.py tests/test_guardrails_and_features.py tests/test_streaming_and_spa.py -v
+      - name: Run unit, commerce, guardrail, TCP SSE, and MCP tests
+        run: pytest tests/test_commerce_and_mcp.py tests/test_guardrails_and_features.py tests/test_streaming_and_spa.py tests/test_live_tcp_e2e.py -v

@@ -441,7 +441,7 @@ async def search_restaurants_service(
             "estimated_eta_minutes": min_eta,
             "min_safe_dish_price": min_dish_price,
             "safe_matching_dish_count": len(safe_matching_dishes),
-            "matching_safe_dishes": [_serialize_dish(d, travel_min) for d in safe_matching_dishes[:4]],
+            "matching_safe_dishes": [_serialize_dish(d, travel_min) for d in safe_matching_dishes[:3]],
         }
         if not rest.is_open:
             entry["status_note"] = "CLOSED - Cannot take orders right now."

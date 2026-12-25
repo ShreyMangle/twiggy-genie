@@ -21,9 +21,9 @@ class Settings(BaseSettings):
     openrouter_model: str = "nvidia/nemotron-3.5-lightning:free"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3-flash-preview"
     database_url: str = f"sqlite+aiosqlite:///{(ROOT_DIR / 'data' / 'twiggy.db').as_posix()}"
     simulator_step_seconds: int = 6
     confirmation_ttl_seconds: int = 600

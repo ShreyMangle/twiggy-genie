@@ -28,9 +28,11 @@ MODEL_PRICING_PER_M = {
     "z-ai/glm-5.3:free": (0.0, 0.0),
     "google/gemma-4-31b-it:free": (0.0, 0.0),
     "openrouter/free": (0.0, 0.0),
-    "llama-3.3-70b-versatile": (0.0, 0.0),
-    "llama-3.1-8b-instant": (0.0, 0.0),
-    "gemini-2.5-flash": (0.0, 0.0),
+    "openai/gpt-oss-120b": (0.0, 0.0),
+    "qwen/qwen3.8-27b": (0.0, 0.0),
+    "openai/gpt-oss-20b": (0.0, 0.0),
+    "gemini-3-flash-preview": (0.0, 0.0),
+    "gemini-3.1-flash-lite": (0.0, 0.0),
     "openai/gpt-4o-mini": (0.15, 0.60),
     "google/gemini-2.5-flash-lite": (0.10, 0.40),
 }
@@ -206,6 +208,7 @@ def _build_provider_candidates(settings, model_override: str | None) -> list[tup
             api_key=settings.openrouter_api_key,
             base_url=settings.openrouter_base_url,
             timeout=25.0,
+            max_retries=0,
         )
         or_models = list(
             dict.fromkeys(
@@ -227,8 +230,13 @@ def _build_provider_candidates(settings, model_override: str | None) -> list[tup
             api_key=settings.groq_api_key,
             base_url="https://api.groq.com/openai/v1",
             timeout=25.0,
+            max_retries=0,
         )
-        for m in list(dict.fromkeys([model_override or settings.groq_model, "llama-3.1-8b-instant"])):
+        for m in list(
+            dict.fromkeys(
+                [model_override or settings.groq_model, "qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+            )
+        ):
             candidates.append(("groq", g_client, m, False))
 
     def add_gemini():
@@ -238,18 +246,22 @@ def _build_provider_candidates(settings, model_override: str | None) -> list[tup
             api_key=settings.gemini_api_key,
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
             timeout=25.0,
+            max_retries=0,
         )
-        candidates.append(("gemini", gem_client, model_override or settings.gemini_model, False))
+        for m in list(
+            dict.fromkeys([model_override or settings.gemini_model, "gemini-3-flash-preview", "gemini-3.1-flash-lite"])
+        ):
+            candidates.append(("gemini", gem_client, m, False))
 
     if pref == "groq":
         add_groq(); add_gemini(); add_openrouter()
     elif pref == "gemini":
         add_gemini(); add_groq(); add_openrouter()
     elif pref == "openrouter":
-        add_openrouter(); add_groq(); add_gemini()
+        add_openrouter(); add_gemini(); add_groq()
     else:
-        # Auto mode: prefer Groq/Gemini free tiers if configured (higher daily limits), then OpenRouter :free.
-        add_groq(); add_gemini(); add_openrouter()
+        # Auto mode: Gemini first (high TPM + reliable tool calling), then Groq (instant fallback), then OpenRouter :free.
+        add_gemini(); add_groq(); add_openrouter()
 
     return candidates
 
@@ -385,66 +397,107 @@ async def run_genie_turn_stream(
 
                 max_steps = 8
                 for step in range(max_steps):
-                    stream = None
-                    last_llm_err = None
-                    for _prov, cand_client, candidate_model, use_or_extra in provider_candidates:
-                        is_free_model = candidate_model.endswith(":free") or _prov in ("groq", "gemini")
-                        extra_kwargs = (
-                            {"extra_body": {"usage": {"include": True}, "reasoning": {"effort": "low"}}}
-                            if use_or_extra
-                            else {}
-                        )
-                        try:
-                            stream = await cand_client.chat.completions.create(
-                                model=candidate_model,
-                                messages=llm_messages,
-                                tools=openai_tools,
-                                tool_choice="auto",
-                                temperature=0.2,
-                                max_tokens=2000 if is_free_model else 800,
-                                stream=True,
-                                stream_options={"include_usage": True},
-                                **extra_kwargs,
-                            )
-                            active_model = candidate_model
-                            active_client = cand_client
-                            active_extra_body = extra_kwargs.get("extra_body")
-                            break
-                        except Exception as exc:
-                            last_llm_err = exc
-                            continue
-                    if stream is None and last_llm_err is not None:
-                        raise last_llm_err
-
                     assistant_content_parts: list[str] = []
                     tool_calls_acc: dict[int, dict] = {}
                     step_usage: dict | None = None
+                    last_llm_err = None
+                    step_succeeded = False
 
-                    async for chunk in stream:
-                        if getattr(chunk, "usage", None):
-                            u = chunk.usage
-                            step_usage = u.model_dump() if hasattr(u, "model_dump") else dict(u)
-                        choices = getattr(chunk, "choices", None) or []
-                        if not choices:
-                            continue
-                        delta = choices[0].delta
-                        if delta.content:
-                            assistant_content_parts.append(delta.content)
-                            yield {"type": "token", "text": delta.content}
-                        if delta.tool_calls:
-                            for tc_delta in delta.tool_calls:
-                                idx = tc_delta.index
-                                entry = tool_calls_acc.setdefault(
-                                    idx,
-                                    {"id": tc_delta.id or f"tc_{step}_{idx}", "name": "", "arguments": ""},
+                    for round_idx in range(2):
+                        saw_rate_limit = False
+                        for _prov, cand_client, candidate_model, use_or_extra in provider_candidates:
+                            is_free_model = candidate_model.endswith(":free") or _prov in ("groq", "gemini")
+                            extra_kwargs = (
+                                {"extra_body": {"usage": {"include": True}, "reasoning": {"effort": "low"}}}
+                                if use_or_extra
+                                else {}
+                            )
+                            # Only Gemini expects/accepts extra_content.google.thought_signature on tool_calls history.
+                            req_messages = llm_messages
+                            if _prov != "gemini":
+                                req_messages = [
+                                    (
+                                        {
+                                            **m,
+                                            "tool_calls": [
+                                                {k: v for k, v in tc_item.items() if k != "extra_content"}
+                                                for tc_item in m["tool_calls"]
+                                            ],
+                                        }
+                                        if m.get("role") == "assistant" and m.get("tool_calls")
+                                        else m
+                                    )
+                                    for m in llm_messages
+                                ]
+
+                            assistant_content_parts = []
+                            tool_calls_acc = {}
+                            step_usage = None
+                            emitted_tokens = False
+                            try:
+                                stream = await cand_client.chat.completions.create(
+                                    model=candidate_model,
+                                    messages=req_messages,
+                                    tools=openai_tools,
+                                    tool_choice="auto",
+                                    temperature=0.2,
+                                    max_tokens=2000 if is_free_model else 800,
+                                    stream=True,
+                                    stream_options={"include_usage": True},
+                                    **extra_kwargs,
                                 )
-                                if tc_delta.id:
-                                    entry["id"] = tc_delta.id
-                                if tc_delta.function:
-                                    if tc_delta.function.name:
-                                        entry["name"] += tc_delta.function.name
-                                    if tc_delta.function.arguments:
-                                        entry["arguments"] += tc_delta.function.arguments
+                                async for chunk in stream:
+                                    if getattr(chunk, "usage", None):
+                                        u = chunk.usage
+                                        step_usage = u.model_dump() if hasattr(u, "model_dump") else dict(u)
+                                    choices = getattr(chunk, "choices", None) or []
+                                    if not choices:
+                                        continue
+                                    delta = choices[0].delta
+                                    if delta.content:
+                                        assistant_content_parts.append(delta.content)
+                                        emitted_tokens = True
+                                        yield {"type": "token", "text": delta.content}
+                                    if delta.tool_calls:
+                                        for tc_delta in delta.tool_calls:
+                                            if tc_delta.index is not None:
+                                                idx = int(tc_delta.index)
+                                            elif tc_delta.id:
+                                                idx = max(tool_calls_acc.keys(), default=-1) + 1
+                                            else:
+                                                idx = max(tool_calls_acc.keys(), default=0)
+                                            entry = tool_calls_acc.setdefault(
+                                                idx,
+                                                {"id": tc_delta.id or f"tc_{step}_{idx}", "name": "", "arguments": ""},
+                                            )
+                                            if tc_delta.id:
+                                                entry["id"] = tc_delta.id
+                                            if tc_delta.function:
+                                                if tc_delta.function.name:
+                                                    entry["name"] += tc_delta.function.name
+                                                if tc_delta.function.arguments:
+                                                    entry["arguments"] += tc_delta.function.arguments
+                                            extra = getattr(tc_delta, "model_extra", None) or {}
+                                            if extra.get("extra_content"):
+                                                entry["extra_content"] = extra["extra_content"]
+                                active_model = candidate_model
+                                active_client = cand_client
+                                active_extra_body = extra_kwargs.get("extra_body")
+                                step_succeeded = True
+                                break
+                            except Exception as exc:
+                                last_llm_err = exc
+                                if "429" in str(exc):
+                                    saw_rate_limit = True
+                                if emitted_tokens:
+                                    raise
+                                continue
+                        if step_succeeded or not saw_rate_limit or round_idx == 1:
+                            break
+                        await asyncio.sleep(10.0)
+
+                    if not step_succeeded and last_llm_err is not None:
+                        raise last_llm_err
 
                     if step_usage:
                         total_usage["prompt_tokens"] += int(step_usage.get("prompt_tokens") or 0)
@@ -471,6 +524,7 @@ async def run_genie_turn_stream(
                                     "id": tc["id"],
                                     "type": "function",
                                     "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"},
+                                    **({"extra_content": tc["extra_content"]} if tc.get("extra_content") else {}),
                                 }
                                 for tc in ordered_tcs
                             ],

@@ -9,7 +9,7 @@ A Python-stack food delivery commerce platform, remote **Streamable HTTP MCP ser
 - **Backend & API**: Python 3.10+, FastAPI, Uvicorn, Pydantic v2
 - **Database**: SQLAlchemy 2.0 (async) + SQLite (`aiosqlite`, WAL mode) by default; PostgreSQL-ready via `DATABASE_URL`
 - **MCP Server**: Official MCP Python SDK (`mcp`) over Streamable HTTP at `/mcp` with per-user Bearer authentication and typed input/output schemas
-- **Genie Agent**: 100% free-compatible tool-calling LLM orchestrator supporting **Groq** (`llama-3.3-70b-versatile`), **Google Gemini AI Studio** (`gemini-2.5-flash`), and **OpenRouter `:free` models** (`nvidia/nemotron-3.5-lightning:free` default) over Streamable HTTP MCP tools
+- **Genie Agent**: 100% free-compatible tool-calling LLM orchestrator supporting **Groq** (`openai/gpt-oss-120b` / `qwen/qwen3.8-27b`), **Google Gemini AI Studio** (`gemini-3-flash-preview`), and **OpenRouter `:free` models** (`nvidia/nemotron-3.5-lightning:free` default) over Streamable HTTP MCP tools
 - **Web UI**: React + TypeScript + Vite + Tailwind CSS served directly by FastAPI at `/`
 
 ---
@@ -146,10 +146,10 @@ All tools enforce per-user isolation via Bearer token and typed Pydantic input/o
 
 ## Running Tests & Evaluations
 
-### Unit & Integration Tests (12 Tests)
+### Unit & Integration Tests (13 Tests)
 
 ```bash
-# Run Commerce, Guardrails, MCP Streamable HTTP, Simulator SSE, Group Orders, and Genie tests
+# Run Commerce, Guardrails, MCP Streamable HTTP, Live TCP SSE, Group Orders, and Genie tests
 .\.venv\Scripts\pytest.exe -v
 ```
 
@@ -169,6 +169,7 @@ python evals/run_evals.py --limit 40 --concurrency 2
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Baseline (Run 1)** | `openai/gpt-4o-mini` | 40 | 37 | 92.5% | 2 budget-cap (`#28`, `#35`), 1 transient TaskGroup error (`#40`) | 3.15 | 5527.5 ms | 14813.8 ms | \$0.05631 |
 | **After Fixes (Run 2)** | `openai/gpt-4o-mini` | 40 (34 funded before API `402` credit exhaustion at `#33`) | 34 | 85.0% overall (**34/34 = 100.0%** on funded requests `#1`–`#32`, `#34`, `#36`) | **0** on all 34 completed intents; 6 tail intents hit OpenRouter `402` credit exhaustion | **1.30** | **4866.6 ms** | **9464.7 ms** | \$0.04074 |
+| **100% Free Stack (Run 3)** | `gemini/gemini-3-flash-preview` (+ Groq failover) | 40 | 36 | **90.0%** (**36/36 = 100.0%** on non-rate-limited requests) | **0** constraint violations (`4` transient free-tier `429` infra errors) | 1.73 | 7769.1 ms | 42095.2 ms | **\$0.00** |
 
 *What changed between Run 1 and Run 2:*
 1. Added semantic modifier & allergen-free parsing (`"gluten free"`, `"without dairy"`, `"jain"`) in `_parse_query_semantics` (`backend/app/services/commerce.py`) — reducing `#16` from 13 calls and `#23` from 33 calls down to 3 calls each (`avg_tool_calls` dropped from `3.15` to `1.30`).

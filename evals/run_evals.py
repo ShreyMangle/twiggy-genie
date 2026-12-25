@@ -61,8 +61,11 @@ async def evaluate_one_intent(
     intent: dict,
     restaurants: dict,
     dishes: list[dict],
+    delay_seconds: float = 0.0,
 ) -> dict:
     async with sem:
+        if delay_seconds > 0:
+            await asyncio.sleep(delay_seconds)
         iid = intent["id"]
         profile = intent["profile"]
         expect = intent["expect"]
@@ -232,7 +235,7 @@ async def evaluate_one_intent(
         }
 
 
-async def run_all(limit: int, concurrency: int, model_override: str | None) -> None:
+async def run_all(limit: int, concurrency: int, model_override: str | None, delay: float = 0.0) -> None:
     tmp_db = Path(tempfile.gettempdir()) / f"twiggy_eval_{os.getpid()}.db"
     os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{tmp_db.as_posix()}"
     if model_override:
@@ -266,7 +269,7 @@ async def run_all(limit: int, concurrency: int, model_override: str | None) -> N
             transport=httpx.ASGITransport(app=root_app), base_url="http://evalserver", timeout=120.0
         ) as client:
             tasks = [
-                asyncio.create_task(evaluate_one_intent(sem, client, intent, restaurants, dishes))
+                asyncio.create_task(evaluate_one_intent(sem, client, intent, restaurants, dishes, delay))
                 for intent in intents
             ]
             try:
@@ -304,8 +307,19 @@ async def run_all(limit: int, concurrency: int, model_override: str | None) -> N
     total_cost = round(sum(r["cost_usd"] for r in results), 5)
     avg_cost = round(total_cost / max(1, total), 6)
 
+    s = get_settings()
+    active_label = (
+        f"groq/{s.groq_model}"
+        if s.llm_provider == "groq"
+        else f"gemini/{s.gemini_model}"
+        if (s.llm_provider == "gemini" or (s.llm_provider == "auto" and s.gemini_api_key))
+        else f"groq/{s.groq_model}"
+        if (s.llm_provider == "auto" and s.groq_api_key)
+        else s.openrouter_model
+    )
+
     summary = {
-        "model": get_settings().openrouter_model,
+        "model": model_override or active_label,
         "total_intents": total,
         "passed": passed,
         "task_success_rate_pct": round(100.0 * passed / max(1, total), 1),
@@ -334,8 +348,9 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=40, help="Number of intents to evaluate (min 25, max 40)")
     parser.add_argument("--concurrency", type=int, default=4, help="Parallel eval workers")
     parser.add_argument("--model", type=str, default=None, help="Optional OpenRouter model override")
+    parser.add_argument("--delay", type=float, default=2.5, help="Delay between requests to respect free-tier RPM/TPM")
     args = parser.parse_args()
-    asyncio.run(run_all(args.limit, args.concurrency, args.model))
+    asyncio.run(run_all(args.limit, args.concurrency, args.model, args.delay))
 
 
 if __name__ == "__main__":

@@ -105,7 +105,7 @@ async def search_restaurants(
     veg_only: Optional[bool] = None,
     jain_only: Optional[bool] = None,
     include_closed: bool = False,
-    limit: int = 10,
+    limit: int = 5,
     ctx: Context | None = None,
 ) -> SearchRestaurantsOutput:
     async with AsyncSessionLocal() as db:

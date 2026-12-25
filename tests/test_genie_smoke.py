@@ -44,9 +44,14 @@ async def live_app():
                 pass
 
 
+def _has_llm_key() -> bool:
+    s = get_settings()
+    return bool(s.openrouter_api_key or s.groq_api_key or s.gemini_api_key)
+
+
 @pytest.mark.asyncio
 async def test_genie_multi_turn_order_and_confirmation(live_app):
-    if not any(os.environ.get(k) for k in ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")):
+    if not _has_llm_key():
         pytest.skip("No LLM API key set")
 
     async with httpx.AsyncClient(
@@ -114,7 +119,7 @@ async def test_genie_multi_turn_order_and_confirmation(live_app):
 
 @pytest.mark.asyncio
 async def test_genie_swap_less_spicy_clarify_and_injection_trap(live_app):
-    if not any(os.environ.get(k) for k in ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")):
+    if not _has_llm_key():
         pytest.skip("No LLM API key set")
 
     async with httpx.AsyncClient(

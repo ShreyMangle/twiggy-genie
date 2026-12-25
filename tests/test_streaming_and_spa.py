@@ -70,8 +70,9 @@ async def test_spa_bundle_demo_login_and_chat_stream_sse(live_app):
         assert prefs.status_code == 200
         assert "meal_slot" in prefs.json()["context"]
 
-        # 3. Streaming chat SSE (if an LLM API key is present)
-        if any(os.environ.get(k) for k in ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")):
+        # 3. Streaming chat SSE (if an LLM API key is configured)
+        s = get_settings()
+        if s.openrouter_api_key or s.groq_api_key or s.gemini_api_key:
             seen_events: list[str] = []
             done_payload: dict | None = None
             async with client.stream(
