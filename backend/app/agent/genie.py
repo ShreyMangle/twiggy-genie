@@ -24,13 +24,15 @@ from app.services.commerce import get_user_preferences_service, view_cart_servic
 
 # Fallback pricing per 1M tokens (USD) if provider omits cost field.
 MODEL_PRICING_PER_M = {
-    "openai/gpt-4o-mini": (0.15, 0.60),
-    "google/gemini-2.5-flash-lite": (0.10, 0.40),
-    "google/gemini-3-flash-preview": (0.50, 3.00),
-    "openai/gpt-4.1-mini": (0.40, 1.60),
     "nvidia/nemotron-3.5-lightning:free": (0.0, 0.0),
     "z-ai/glm-5.3:free": (0.0, 0.0),
+    "google/gemma-4-31b-it:free": (0.0, 0.0),
     "openrouter/free": (0.0, 0.0),
+    "llama-3.3-70b-versatile": (0.0, 0.0),
+    "llama-3.1-8b-instant": (0.0, 0.0),
+    "gemini-2.5-flash": (0.0, 0.0),
+    "openai/gpt-4o-mini": (0.15, 0.60),
+    "google/gemini-2.5-flash-lite": (0.10, 0.40),
 }
 
 _AMBIGUOUS_SINGLE_TURN_RE = re.compile(
@@ -50,6 +52,17 @@ _PRICE_CAP_RE = re.compile(
 
 
 _SPICY_RE = re.compile(r"(?<!less\s)(?<!not\s)(?<!non-)\b(spicy|teekha|tikha)\b", re.IGNORECASE)
+_ETA_CAP_RE = re.compile(r"\b(?:in|within|under|arrives?\s+in)\s+(\d{1,3})\s*(?:mins?|minutes?)\b", re.IGNORECASE)
+
+
+def _extract_turn_max_eta(message: str) -> int | None:
+    m = _ETA_CAP_RE.search(message or "")
+    if not m:
+        return None
+    try:
+        return int(m.group(1))
+    except ValueError:
+        return None
 
 
 def _extract_turn_min_spice(message: str) -> int | None:
@@ -181,6 +194,66 @@ ASK vs ACT POLICY:
    - Keep replies warm, scannable, accurate to tool data, and never invent dish names, prices, or order IDs."""
 
 
+def _build_provider_candidates(settings, model_override: str | None) -> list[tuple[str, AsyncOpenAI, str, bool]]:
+    """Return ordered list of (provider_name, client, model, supports_openrouter_usage_extra)."""
+    pref = (settings.llm_provider or "auto").strip().lower()
+    candidates: list[tuple[str, AsyncOpenAI, str, bool]] = []
+
+    def add_openrouter():
+        if not settings.openrouter_api_key:
+            return
+        or_client = AsyncOpenAI(
+            api_key=settings.openrouter_api_key,
+            base_url=settings.openrouter_base_url,
+            timeout=25.0,
+        )
+        or_models = list(
+            dict.fromkeys(
+                [
+                    model_override or settings.openrouter_model,
+                    "nvidia/nemotron-3.5-lightning:free",
+                    "z-ai/glm-5.3:free",
+                    "openrouter/free",
+                ]
+            )
+        )
+        for m in or_models:
+            candidates.append(("openrouter", or_client, m, True))
+
+    def add_groq():
+        if not settings.groq_api_key:
+            return
+        g_client = AsyncOpenAI(
+            api_key=settings.groq_api_key,
+            base_url="https://api.groq.com/openai/v1",
+            timeout=25.0,
+        )
+        for m in list(dict.fromkeys([model_override or settings.groq_model, "llama-3.1-8b-instant"])):
+            candidates.append(("groq", g_client, m, False))
+
+    def add_gemini():
+        if not settings.gemini_api_key:
+            return
+        gem_client = AsyncOpenAI(
+            api_key=settings.gemini_api_key,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            timeout=25.0,
+        )
+        candidates.append(("gemini", gem_client, model_override or settings.gemini_model, False))
+
+    if pref == "groq":
+        add_groq(); add_gemini(); add_openrouter()
+    elif pref == "gemini":
+        add_gemini(); add_groq(); add_openrouter()
+    elif pref == "openrouter":
+        add_openrouter(); add_groq(); add_gemini()
+    else:
+        # Auto mode: prefer Groq/Gemini free tiers if configured (higher daily limits), then OpenRouter :free.
+        add_groq(); add_gemini(); add_openrouter()
+
+    return candidates
+
+
 def _compute_cost_usd(model: str, usage: dict | None) -> float:
     if not usage:
         return 0.0
@@ -241,6 +314,7 @@ async def run_genie_turn_stream(
     user_explicit_confirm = is_explicit_confirmation(message)
     explicit_price_cap = _extract_turn_price_cap(message)
     explicit_min_spice = _extract_turn_min_spice(message)
+    explicit_max_eta = _extract_turn_max_eta(message)
     if not user_explicit_confirm and not cart_summary.get("empty"):
         # Any non-confirmation edit resets high_value_acknowledged.
         if any(w in message.lower() for w in ("swap", "change", "make it", "add", "remove", "cancel", "less", "more")):
@@ -273,16 +347,16 @@ async def run_genie_turn_stream(
 
     yield {"type": "session", "session_id": sess.id}
 
-    if not settings.openrouter_api_key:
-        err_text = "OPENROUTER_API_KEY is not configured on the server."
+    provider_candidates = _build_provider_candidates(settings, model_override)
+    if not provider_candidates:
+        err_text = "No LLM API key configured. Set GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY."
         yield {"type": "token", "text": err_text}
         yield {"type": "done", "session_id": sess.id, "tool_calls": [], "latency_ms": 0, "cost_usd": 0.0}
         return
 
-    client = AsyncOpenAI(
-        api_key=settings.openrouter_api_key,
-        base_url=settings.openrouter_base_url,
-    )
+    model_name = provider_candidates[0][2]
+    active_client = provider_candidates[0][1]
+    active_extra_body: dict | None = {"usage": {"include": True}} if provider_candidates[0][3] else None
 
     tool_trace: list[dict] = []
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost": 0.0}
@@ -308,47 +382,37 @@ async def run_genie_turn_stream(
                 openai_tools = [_mcp_tool_to_openai(t) for t in tools_resp.tools]
 
                 active_model = model_name
-                fallback_chain = list(
-                    dict.fromkeys(
-                        [
-                            model_name,
-                            "google/gemini-2.5-flash-lite",
-                            "nvidia/nemotron-3.5-lightning:free",
-                            "z-ai/glm-5.3:free",
-                            "openrouter/free",
-                        ]
-                    )
-                )
 
                 max_steps = 8
                 for step in range(max_steps):
                     stream = None
                     last_llm_err = None
-                    for candidate_model in fallback_chain:
-                        for attempt in range(2):
-                            try:
-                                stream = await client.chat.completions.create(
-                                    model=candidate_model,
-                                    messages=llm_messages,
-                                    tools=openai_tools,
-                                    tool_choice="auto",
-                                    temperature=0.2,
-                                    max_tokens=700,
-                                    stream=True,
-                                    stream_options={"include_usage": True},
-                                    extra_body={"usage": {"include": True}},
-                                )
-                                active_model = candidate_model
-                                break
-                            except Exception as exc:
-                                last_llm_err = exc
-                                err_str = str(exc)
-                                # Immediately advance to next model on 402/404 instead of retrying same paid model.
-                                if "402" in err_str or "404" in err_str:
-                                    break
-                                await asyncio.sleep(0.5 * (attempt + 1))
-                        if stream is not None:
+                    for _prov, cand_client, candidate_model, use_or_extra in provider_candidates:
+                        is_free_model = candidate_model.endswith(":free") or _prov in ("groq", "gemini")
+                        extra_kwargs = (
+                            {"extra_body": {"usage": {"include": True}, "reasoning": {"effort": "low"}}}
+                            if use_or_extra
+                            else {}
+                        )
+                        try:
+                            stream = await cand_client.chat.completions.create(
+                                model=candidate_model,
+                                messages=llm_messages,
+                                tools=openai_tools,
+                                tool_choice="auto",
+                                temperature=0.2,
+                                max_tokens=2000 if is_free_model else 800,
+                                stream=True,
+                                stream_options={"include_usage": True},
+                                **extra_kwargs,
+                            )
+                            active_model = candidate_model
+                            active_client = cand_client
+                            active_extra_body = extra_kwargs.get("extra_body")
                             break
+                        except Exception as exc:
+                            last_llm_err = exc
+                            continue
                     if stream is None and last_llm_err is not None:
                         raise last_llm_err
 
@@ -424,6 +488,18 @@ async def run_genie_turn_stream(
 
                         yield {"type": "tool_start", "tool": t_name, "args": t_args}
                         t0 = time.perf_counter()
+
+                        # Inject explicit turn constraints into search/menu queries so models pick compliant dishes in 1 hop.
+                        if t_name in ("search_restaurants", "get_menu"):
+                            if explicit_price_cap is not None:
+                                cur_mp = t_args.get("max_price")
+                                t_args["max_price"] = min(int(cur_mp), explicit_price_cap) if cur_mp else explicit_price_cap
+                            if explicit_min_spice is not None:
+                                cur_ms = t_args.get("min_spice")
+                                t_args["min_spice"] = max(int(cur_ms), explicit_min_spice) if cur_ms else explicit_min_spice
+                            if explicit_max_eta is not None:
+                                cur_eta = t_args.get("max_eta_minutes")
+                                t_args["max_eta_minutes"] = min(int(cur_eta), explicit_max_eta) if cur_eta else explicit_max_eta
 
                         # Code-level safety gates before invoking place_order via MCP.
                         blocked_msg: str | None = None
@@ -576,19 +652,20 @@ async def run_genie_turn_stream(
                         )
 
                 if not final_assistant_text:
-                    fallback = await client.chat.completions.create(
+                    extra_fb = {"extra_body": active_extra_body} if active_extra_body else {}
+                    fallback = await active_client.chat.completions.create(
                         model=active_model,
                         messages=llm_messages,
                         temperature=0.2,
-                        max_tokens=600,
-                        extra_body={"usage": {"include": True}},
+                        max_tokens=1500 if active_model.endswith(":free") else 600,
+                        **extra_fb,
                     )
                     final_assistant_text = (fallback.choices[0].message.content or "").strip()
                     if final_assistant_text:
                         yield {"type": "token", "text": final_assistant_text}
 
     latency_ms = round((time.perf_counter() - started) * 1000, 1)
-    cost_usd = total_usage["cost"] if has_cost_from_api else _compute_cost_usd(model_name, total_usage)
+    cost_usd = total_usage["cost"] if has_cost_from_api else _compute_cost_usd(active_model, total_usage)
 
     # Save message history & tool trace onto the session.
     updated_msgs = list(sess.messages or [])

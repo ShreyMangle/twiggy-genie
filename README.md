@@ -9,7 +9,7 @@ A Python-stack food delivery commerce platform, remote **Streamable HTTP MCP ser
 - **Backend & API**: Python 3.10+, FastAPI, Uvicorn, Pydantic v2
 - **Database**: SQLAlchemy 2.0 (async) + SQLite (`aiosqlite`, WAL mode) by default; PostgreSQL-ready via `DATABASE_URL`
 - **MCP Server**: Official MCP Python SDK (`mcp`) over Streamable HTTP at `/mcp` with per-user Bearer authentication and typed input/output schemas
-- **Genie Agent**: OpenRouter tool-calling LLM (`openai/gpt-4o-mini` primary + automatic `:free` model fallback) executing real MCP tools over Streamable HTTP
+- **Genie Agent**: 100% free-compatible tool-calling LLM orchestrator supporting **Groq** (`llama-3.3-70b-versatile`), **Google Gemini AI Studio** (`gemini-2.5-flash`), and **OpenRouter `:free` models** (`nvidia/nemotron-3.5-lightning:free` default) over Streamable HTTP MCP tools
 - **Web UI**: React + TypeScript + Vite + Tailwind CSS served directly by FastAPI at `/`
 
 ---
@@ -27,9 +27,8 @@ python -m venv .venv
 # 2. Install Python dependencies
 pip install -r requirements.txt
 
-# 3. Configure environment
+# 3. Configure environment (set GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY — all 100% free tiers supported)
 cp .env.example .env
-# Add OPENROUTER_API_KEY=... to .env
 
 # 4. Build the frontend bundle (optional: prebuilt dist can be rebuilt anytime)
 cd frontend && npm install && npm run build && cd ..

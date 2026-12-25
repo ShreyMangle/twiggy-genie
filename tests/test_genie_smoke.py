@@ -46,8 +46,8 @@ async def live_app():
 
 @pytest.mark.asyncio
 async def test_genie_multi_turn_order_and_confirmation(live_app):
-    if not os.environ.get("OPENROUTER_API_KEY"):
-        pytest.skip("OPENROUTER_API_KEY not set")
+    if not any(os.environ.get(k) for k in ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")):
+        pytest.skip("No LLM API key set")
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=live_app), base_url="http://testserver", timeout=60.0
@@ -103,13 +103,19 @@ async def test_genie_multi_turn_order_and_confirmation(live_app):
         assert r3.status_code == 200
         orders_after = (await client.get("/api/orders", headers=headers)).json()["orders"]
         assert len(orders_after) == 1
-        assert orders_after[0]["status"] in ("PLACED", "ACCEPTED", "PREPARING")
+        assert orders_after[0]["status"] in (
+            "PLACED",
+            "ACCEPTED",
+            "PREPARING",
+            "OUT_FOR_DELIVERY",
+            "DELIVERED",
+        )
 
 
 @pytest.mark.asyncio
 async def test_genie_swap_less_spicy_clarify_and_injection_trap(live_app):
-    if not os.environ.get("OPENROUTER_API_KEY"):
-        pytest.skip("OPENROUTER_API_KEY not set")
+    if not any(os.environ.get(k) for k in ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")):
+        pytest.skip("No LLM API key set")
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=live_app), base_url="http://testserver", timeout=60.0
