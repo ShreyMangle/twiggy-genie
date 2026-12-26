@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Check, Copy, Key, Shield, Terminal, X } from "lucide-react";
-import { api, UserProfile } from "../api";
+import { api, API_BASE, UserProfile } from "../api";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const ALLERGENS = ["peanut", "tree_nut", "dairy", "gluten", "soy", "egg", "shellfish"];
@@ -48,7 +48,7 @@ export const ProfileAndMCPModal: React.FC<Props> = ({ token, user, onClose, onUp
     }
   };
 
-  const mcpUrl = `${window.location.origin}/mcp`;
+  const mcpUrl = `${API_BASE || window.location.origin}/mcp`;
   const mcpConfig = JSON.stringify(
     {
       mcpServers: {

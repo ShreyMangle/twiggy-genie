@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     simulator_step_seconds: int = 6
     confirmation_ttl_seconds: int = 600
     high_value_threshold: int = 2000
+    cors_origins: str = "*"
     app_env: str = "development"
     port: int = 8000
 

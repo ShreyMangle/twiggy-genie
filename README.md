@@ -49,6 +49,27 @@ docker build -t twiggy-genie .
 docker run -p 8000:8000 -e OPENROUTER_API_KEY="your-key" twiggy-genie
 ```
 
+### Deploy Split Stack: Render (Backend + MCP) & Vercel (Frontend)
+
+#### 1. Deploy Backend + `/mcp` on Render
+1. Go to **Render → New → Blueprint** (or **New → Web Service**) and connect this repository.
+2. Render reads [render.yaml](render.yaml) automatically:
+   - **Build Command**: `pip install -r requirements.txt`
+   - **Start Command**: `PYTHONPATH=backend uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+   - **Health Check Path**: `/api/health`
+3. Add at least one API key in Render Environment Variables (`GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY`).
+   - *Optional persistence*: Attach a Render PostgreSQL DB and set `DATABASE_URL` — [session.py](backend/app/db/session.py) automatically converts `postgres://` / `postgresql://` + `?sslmode=require` into `postgresql+asyncpg://`. Otherwise SQLite auto-seeds all 120 restaurants and 3,000 dishes on startup.
+4. Note your Render URL, e.g. `https://twiggy-genie-api.onrender.com`:
+   - MCP endpoint: `https://twiggy-genie-api.onrender.com/mcp`
+   - Eval token endpoint: `POST https://twiggy-genie-api.onrender.com/api/eval/token`
+
+#### 2. Deploy Genie Web UI on Vercel
+1. Go to **Vercel → Add New → Project** and import this repository.
+2. Set **Root Directory** to `frontend` (Vercel reads [frontend/vercel.json](frontend/vercel.json) automatically).
+3. Add Environment Variable:
+   - `VITE_API_URL` = `https://twiggy-genie-api.onrender.com` *(your Render URL, no trailing slash)*
+4. Deploy! *(Optionally tighten `CORS_ORIGINS` on Render to your Vercel URL once deployed.)*
+
 ---
 
 ## Getting a Test Token & Connecting via MCP

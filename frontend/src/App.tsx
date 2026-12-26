@@ -13,7 +13,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { api, CartData, ChatMessage, ContextPrefs, OrderData, streamChatTurn, ToolTrace, UserProfile } from "./api";
+import { api, apiUrl, CartData, ChatMessage, ContextPrefs, OrderData, streamChatTurn, ToolTrace, UserProfile } from "./api";
 import { AuthModal } from "./components/AuthModal";
 import { GroupOrderPage } from "./components/GroupOrderPage";
 import { ProfileAndMCPModal } from "./components/ProfileAndMCPModal";
@@ -117,7 +117,7 @@ export function App() {
   // Live SSE Order Tracking pushed straight into the chat & order panel (G3)
   useEffect(() => {
     if (!token || !user) return;
-    const es = new EventSource(`/api/orders/stream?token=${encodeURIComponent(token)}`);
+    const es = new EventSource(apiUrl(`/api/orders/stream?token=${encodeURIComponent(token)}`));
     es.addEventListener("order_status", (e: MessageEvent) => {
       try {
         const evt = JSON.parse(e.data);

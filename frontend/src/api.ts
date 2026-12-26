@@ -114,6 +114,12 @@ export interface ContextPrefs {
   };
 }
 
+export const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL || "").replace(/\/+$/, "");
+
+export function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
 async function apiFetch<T>(path: string, token: string | null, opts: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -122,7 +128,7 @@ async function apiFetch<T>(path: string, token: string | null, opts: RequestInit
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
-  const resp = await fetch(path, { ...opts, headers });
+  const resp = await fetch(apiUrl(path), { ...opts, headers });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     const msg = data?.detail?.message || data?.message || `HTTP ${resp.status}`;
@@ -325,7 +331,7 @@ export async function streamChatTurn(
     onError?: (msg: string) => void;
   }
 ) {
-  const resp = await fetch("/api/chat/stream", {
+  const resp = await fetch(apiUrl("/api/chat/stream"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

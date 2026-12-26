@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes_auth import router as auth_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_commerce import router as commerce_router
-from app.config import FRONTEND_DIST_DIR
+from app.config import FRONTEND_DIST_DIR, get_settings
 from app.db.seed import init_and_seed
 from app.db.session import engine
 from app.mcp_server import (
@@ -49,12 +49,17 @@ def create_app() -> tuple[MCPRouterASGI, FastAPI]:
         lifespan=lifespan,
     )
 
+    settings = get_settings()
+    raw_origins = [o.strip() for o in (settings.cors_origins or "*").split(",") if o.strip()]
+    allow_origins = raw_origins or ["*"]
+
     fapp.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=allow_origins,
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Mcp-Session-Id"],
     )
 
     fapp.include_router(auth_router)

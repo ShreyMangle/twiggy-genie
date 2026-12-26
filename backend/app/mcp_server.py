@@ -353,8 +353,16 @@ def create_mcp_session_manager() -> StreamableHTTPSessionManager:
     )
 
 
+_MCP_CORS_HEADERS: list[tuple[bytes, bytes]] = [
+    (b"access-control-allow-origin", b"*"),
+    (b"access-control-allow-methods", b"GET, POST, DELETE, OPTIONS"),
+    (b"access-control-allow-headers", b"Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID"),
+    (b"access-control-expose-headers", b"Mcp-Session-Id"),
+]
+
+
 class AuthenticatedMCPASGI:
-    """ASGI wrapper authenticating /mcp Bearer tokens per-request and binding MCP sessions to the user."""
+    """ASGI wrapper authenticating /mcp Bearer tokens per-request, handling CORS, and binding sessions."""
 
     def __init__(self, session_manager: StreamableHTTPSessionManager) -> None:
         self.session_manager = session_manager
@@ -362,6 +370,15 @@ class AuthenticatedMCPASGI:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
+            return
+
+        if scope.get("method", "").upper() == "OPTIONS":
+            resp = JSONResponse(
+                status_code=204,
+                content=None,
+                headers={k.decode(): v.decode() for k, v in _MCP_CORS_HEADERS},
+            )
+            await resp(scope, receive, send)
             return
 
         headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
@@ -376,10 +393,11 @@ class AuthenticatedMCPASGI:
             try:
                 user = await resolve_user_from_token(db, auth_header)
             except AuthError as exc:
+                cors_dict = {k.decode(): v.decode() for k, v in _MCP_CORS_HEADERS}
                 resp = JSONResponse(
                     status_code=401,
                     content={"error": exc.code, "message": exc.message},
-                    headers={"WWW-Authenticate": 'Bearer realm="Twiggy MCP"'},
+                    headers={"WWW-Authenticate": 'Bearer realm="Twiggy MCP"', **cors_dict},
                 )
                 await resp(scope, receive, send)
                 return
@@ -391,6 +409,7 @@ class AuthenticatedMCPASGI:
                 resp = JSONResponse(
                     status_code=403,
                     content={"error": "SESSION_FORBIDDEN", "message": "MCP session belongs to another user."},
+                    headers={k.decode(): v.decode() for k, v in _MCP_CORS_HEADERS},
                 )
                 await resp(scope, receive, send)
                 return
@@ -398,9 +417,15 @@ class AuthenticatedMCPASGI:
 
         async def send_with_session_binding(message):
             if message["type"] == "http.response.start":
-                for hk, hv in message.get("headers", []):
+                raw_headers = list(message.get("headers", []))
+                existing_keys = {hk.decode("latin1").lower() for hk, _ in raw_headers}
+                for hk, hv in raw_headers:
                     if hk.decode("latin1").lower() == "mcp-session-id":
                         self._session_owners[hv.decode("latin1")] = user.id
+                for ck, cv in _MCP_CORS_HEADERS:
+                    if ck.decode("latin1") not in existing_keys:
+                        raw_headers.append((ck, cv))
+                message = {**message, "headers": raw_headers}
             await send(message)
 
         token_ctx = current_mcp_user_id.set(user.id)

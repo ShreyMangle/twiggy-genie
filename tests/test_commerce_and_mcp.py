@@ -214,9 +214,16 @@ async def test_mcp_streamable_http_server_end_to_end(live_app):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=live_app), base_url="http://testserver"
     ) as client:
-        # Unauthenticated /mcp must return 401
+        # CORS preflight /mcp must succeed without token and expose Mcp-Session-Id
+        opt = await client.options("/mcp")
+        assert opt.status_code == 204
+        assert opt.headers.get("access-control-allow-origin") == "*"
+        assert "Mcp-Session-Id" in (opt.headers.get("access-control-expose-headers") or "")
+
+        # Unauthenticated /mcp must return 401 with CORS header
         unauth = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert unauth.status_code == 401
+        assert unauth.headers.get("access-control-allow-origin") == "*"
 
         tok = (
             await client.post(
