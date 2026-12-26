@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Flame, ShieldCheck, Sparkles, UserPlus, LogIn } from "lucide-react";
+import { Flame, Sparkles, UserPlus, LogIn } from "lucide-react";
 import { api, UserProfile } from "../api";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
@@ -76,15 +76,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
           </div>
           <div>
             <h1 className="text-xl font-bold text-stone-900 tracking-tight">Twiggy Genie</h1>
-            <p className="text-xs text-stone-500">AI Food Delivery • MCP Streamable HTTP</p>
+            <p className="text-xs text-stone-500">Smart Food Delivery Assistant</p>
           </div>
-        </div>
-
-        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3 mb-5 flex items-start gap-2.5">
-          <ShieldCheck className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
-          <p className="text-xs text-emerald-900 leading-relaxed">
-            Code-enforced dietary & allergen guardrails, confirmation IDs, and prompt-injection defense on every MCP tool call.
-          </p>
         </div>
 
         <div className="flex bg-stone-100 p-1 rounded-xl mb-5">
@@ -123,10 +116,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
           )}
 
           <div>
-            <label className="block text-xs font-medium text-stone-600 mb-1">Email</label>
+            <label htmlFor="auth-email" className="block text-xs font-medium text-stone-600 mb-1">
+              Email
+            </label>
             <input
+              id="auth-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400"
@@ -134,10 +131,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-stone-600 mb-1">Password</label>
+            <label htmlFor="auth-password" className="block text-xs font-medium text-stone-600 mb-1">
+              Password
+            </label>
             <input
+              id="auth-password"
               type="password"
               required
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400"
