@@ -262,11 +262,28 @@ async def test_mcp_streamable_http_server_end_to_end(live_app):
                 }
                 assert required.issubset(tool_names)
 
-                # Verify typed input & output schemas exist
+                # Verify typed input & output schemas + MCP ToolAnnotations exist across all tools
                 for t in tools_res.tools:
-                    if t.name in required:
-                        assert t.inputSchema is not None
-                        assert t.outputSchema is not None
+                    assert t.inputSchema is not None
+                    assert t.outputSchema is not None
+                    assert t.annotations is not None
+                    if t.name in ("search_restaurants", "get_menu", "view_cart", "track_order", "get_user_context"):
+                        assert t.annotations.readOnlyHint is True
+                    elif t.name in ("clear_cart", "cancel_order", "remove_from_cart"):
+                        assert t.annotations.destructiveHint is True
+
+                # Verify MCP resources & prompts per modern MCP client expectations
+                res_list = await session.list_resources()
+                res_uris = {str(r.uri) for r in res_list.resources}
+                assert {"twiggy://profile", "twiggy://cart"}.issubset(res_uris)
+                prof_res = await session.read_resource("twiggy://profile")
+                assert '"diet": "jain"' in prof_res.contents[0].text
+
+                prompts_res = await session.list_prompts()
+                prompt_names = {p.name for p in prompts_res.prompts}
+                assert {"order-safe-meal", "reorder-usual"}.issubset(prompt_names)
+                prompt_msg = await session.get_prompt("order-safe-meal", {"craving": "light jain lunch"})
+                assert len(prompt_msg.messages) >= 1
 
                 # get_menu on R001 for jain + tree_nut user
                 menu_res = await session.call_tool("get_menu", {"restaurant_id": "R001"})
@@ -310,3 +327,81 @@ async def test_mcp_streamable_http_server_end_to_end(live_app):
                 track_res = await session.call_tool("track_order", {"order_id": order_data["order_id"]})
                 assert not track_res.isError
                 assert json.loads(track_res.content[0].text)["order_id"] == order_data["order_id"]
+
+
+@pytest.mark.asyncio
+async def test_confirmation_expiry_cart_modification_and_mcp_session_isolation(live_app):
+    from datetime import timedelta
+    from sqlalchemy import update
+    from app.db.models import OrderConfirmation, utcnow
+    from app.db.session import AsyncSessionLocal
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=live_app), base_url="http://testserver", timeout=20.0
+    ) as client:
+        tok1 = (
+            await client.post(
+                "/api/eval/token",
+                json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+            )
+        ).json()["token"]
+        tok2 = (
+            await client.post(
+                "/api/eval/token",
+                json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+            )
+        ).json()["token"]
+        h1 = {"Authorization": f"Bearer {tok1}"}
+
+        # 1. Cart modified after preview_order must invalidate old confirmation_id (409 CART_MODIFIED)
+        await client.post("/api/cart/items", headers=h1, json={"dish_id": "D0001", "quantity": 1})
+        prev1 = (await client.post("/api/orders/preview", headers=h1)).json()
+        await client.patch("/api/cart/items/D0001", headers=h1, json={"quantity": 2})
+        tamper = await client.post("/api/orders", headers=h1, json={"confirmation_id": prev1["confirmation_id"]})
+        assert tamper.status_code == 409
+        assert tamper.json()["detail"]["error"] == "CART_MODIFIED"
+
+        # 2. Expired confirmation_id must fail with CONFIRMATION_EXPIRED
+        prev2 = (await client.post("/api/orders/preview", headers=h1)).json()
+        async with AsyncSessionLocal() as db:
+            await db.execute(
+                update(OrderConfirmation)
+                .where(OrderConfirmation.id == prev2["confirmation_id"])
+                .values(expires_at=utcnow() - timedelta(seconds=30))
+            )
+            await db.commit()
+        exp_resp = await client.post("/api/orders", headers=h1, json={"confirmation_id": prev2["confirmation_id"]})
+        assert exp_resp.status_code == 400
+        assert exp_resp.json()["detail"]["error"] == "CONFIRMATION_EXPIRED"
+
+        # 3. Cross-user Mcp-Session-Id hijacking must return 403 SESSION_FORBIDDEN
+        init_req = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "security-test", "version": "1.0"},
+            },
+        }
+        r_init = await client.post(
+            "/mcp",
+            headers={**h1, "Accept": "application/json, text/event-stream"},
+            json=init_req,
+        )
+        assert r_init.status_code == 200
+        mcp_sid = r_init.headers.get("mcp-session-id")
+        assert mcp_sid
+
+        hijack = await client.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {tok2}",
+                "Accept": "application/json, text/event-stream",
+                "Mcp-Session-Id": mcp_sid,
+            },
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        )
+        assert hijack.status_code == 403
+        assert hijack.json()["error"] == "SESSION_FORBIDDEN"

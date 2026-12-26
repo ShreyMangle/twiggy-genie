@@ -1,13 +1,13 @@
 {
   "model": "gemini/gemini-3-flash-preview",
   "total_intents": 40,
-  "passed": 36,
-  "task_success_rate_pct": 90.0,
+  "passed": 40,
+  "task_success_rate_pct": 100.0,
   "constraint_violations": 0,
-  "infra_errors": 4,
-  "avg_tool_calls": 1.73,
-  "avg_latency_ms": 7769.1,
-  "p95_latency_ms": 42095.2,
+  "infra_errors": 0,
+  "avg_tool_calls": 2.02,
+  "avg_latency_ms": 49192.9,
+  "p95_latency_ms": 30829.0,
   "total_cost_usd": 0.0,
   "avg_cost_usd": 0.0
 }

@@ -8,12 +8,13 @@ const ALLERGENS = ["peanut", "tree_nut", "dairy", "gluten", "soy", "egg", "shell
 interface Props {
   token: string;
   user: UserProfile;
+  initialTab?: "profile" | "mcp";
   onClose: () => void;
   onUpdated: (user: UserProfile) => void;
 }
 
-export const ProfileAndMCPModal: React.FC<Props> = ({ token, user, onClose, onUpdated }) => {
-  const [tab, setTab] = useState<"profile" | "mcp">("profile");
+export const ProfileAndMCPModal: React.FC<Props> = ({ token, user, initialTab = "profile", onClose, onUpdated }) => {
+  const [tab, setTab] = useState<"profile" | "mcp">(initialTab);
   const [diet, setDiet] = useState<UserProfile["diet"]>(user.diet);
   const [allergens, setAllergens] = useState<string[]>(user.allergens);
   const [city, setCity] = useState(user.city);

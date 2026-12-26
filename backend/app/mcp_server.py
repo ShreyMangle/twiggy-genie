@@ -10,6 +10,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from sqlalchemy import select
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -24,6 +25,7 @@ from app.schemas import (
     OrderOutput,
     PreviewOrderOutput,
     SearchRestaurantsOutput,
+    UserContextOutput,
 )
 from app.services.auth import AuthError, resolve_user_from_token, serialize_user
 from app.services.commerce import (
@@ -86,13 +88,41 @@ def _raise_tool_error(exc: CommerceError) -> None:
     raise ToolError(json.dumps(exc.to_dict(), ensure_ascii=False)) from exc
 
 
+_READ_ONLY_ANNOTATIONS = ToolAnnotations(
+    readOnlyHint=True,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
+_ADDITIVE_ANNOTATIONS = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=False,
+    idempotentHint=False,
+    openWorldHint=False,
+)
+_IDEMPOTENT_WRITE_ANNOTATIONS = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
+_DESTRUCTIVE_ANNOTATIONS = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=True,
+    idempotentHint=False,
+    openWorldHint=False,
+)
+
+
 @mcp_server.tool(
     name="search_restaurants",
+    title="Search Safe Restaurants & Dishes",
     description=(
         "Search open restaurants and matching dishes in a city. Automatically enforces the user's "
         "dietary (veg/jain/eggetarian/nonveg) and allergen restrictions in code, computes distance-based "
         "delivery ETA (prep_minutes + travel_minutes), and sanitizes merchant descriptions."
     ),
+    annotations=_READ_ONLY_ANNOTATIONS,
 )
 async def search_restaurants(
     query: Optional[str] = None,
@@ -132,10 +162,12 @@ async def search_restaurants(
 
 @mcp_server.tool(
     name="get_menu",
+    title="Get Restaurant Menu",
     description=(
         "Get a restaurant's menu (e.g. R001) filtered safely by the user's diet and allergen profile, "
         "with per-dish prep time, travel time, and delivery ETA. Closed restaurants are flagged can_order=false."
     ),
+    annotations=_READ_ONLY_ANNOTATIONS,
 )
 async def get_menu(
     restaurant_id: str,
@@ -166,10 +198,12 @@ async def get_menu(
 
 @mcp_server.tool(
     name="add_to_cart",
+    title="Add Dish to Cart",
     description=(
         "Add a dish (e.g. D0001) to the authenticated user's cart. Enforces closed-restaurant blocks, "
         "diet compatibility, and allergen safety guardrails in code."
     ),
+    annotations=_ADDITIVE_ANNOTATIONS,
 )
 async def add_to_cart(
     dish_id: str,
@@ -194,7 +228,9 @@ async def add_to_cart(
 
 @mcp_server.tool(
     name="update_cart_item",
+    title="Set Cart Item Quantity",
     description="Set an exact quantity for a dish already in the cart (quantity=0 removes it).",
+    annotations=_IDEMPOTENT_WRITE_ANNOTATIONS,
 )
 async def update_cart_item(
     dish_id: str,
@@ -212,7 +248,9 @@ async def update_cart_item(
 
 @mcp_server.tool(
     name="remove_from_cart",
+    title="Remove Item from Cart",
     description="Remove a dish from the user's cart or reduce its quantity.",
+    annotations=_DESTRUCTIVE_ANNOTATIONS,
 )
 async def remove_from_cart(
     dish_id: str,
@@ -230,7 +268,9 @@ async def remove_from_cart(
 
 @mcp_server.tool(
     name="clear_cart",
+    title="Clear Cart",
     description="Empty all items from the user's current cart.",
+    annotations=_DESTRUCTIVE_ANNOTATIONS,
 )
 async def clear_cart(ctx: Context | None = None) -> CartOutput:
     async with AsyncSessionLocal() as db:
@@ -241,7 +281,9 @@ async def clear_cart(ctx: Context | None = None) -> CartOutput:
 
 @mcp_server.tool(
     name="view_cart",
+    title="View Cart",
     description="View the authenticated user's current cart, subtotal, ETA, and budget/high-value flags.",
+    annotations=_READ_ONLY_ANNOTATIONS,
 )
 async def view_cart(ctx: Context | None = None) -> CartOutput:
     async with AsyncSessionLocal() as db:
@@ -252,10 +294,12 @@ async def view_cart(ctx: Context | None = None) -> CartOutput:
 
 @mcp_server.tool(
     name="preview_order",
+    title="Preview Order & Mint Confirmation ID",
     description=(
         "Generate an itemized order preview and a single-use, time-limited confirmation_id required "
         "by place_order. Flags orders above ₹2,000 for explicit high-value re-confirmation."
     ),
+    annotations=_ADDITIVE_ANNOTATIONS,
 )
 async def preview_order(ctx: Context | None = None) -> PreviewOrderOutput:
     async with AsyncSessionLocal() as db:
@@ -269,10 +313,12 @@ async def preview_order(ctx: Context | None = None) -> PreviewOrderOutput:
 
 @mcp_server.tool(
     name="place_order",
+    title="Place Order (Requires Confirmation ID)",
     description=(
         "Place an order using a valid, unexpired confirmation_id returned by preview_order. "
         "If total exceeds ₹2,000, confirm_high_value must be true after explicit user confirmation."
     ),
+    annotations=_ADDITIVE_ANNOTATIONS,
 )
 async def place_order(
     confirmation_id: str,
@@ -295,7 +341,9 @@ async def place_order(
 
 @mcp_server.tool(
     name="track_order",
+    title="Track Order Lifecycle",
     description="Track the status and timeline of a user's order (defaults to latest order if order_id omitted).",
+    annotations=_READ_ONLY_ANNOTATIONS,
 )
 async def track_order(order_id: Optional[str] = None, ctx: Context | None = None) -> OrderOutput:
     async with AsyncSessionLocal() as db:
@@ -309,7 +357,9 @@ async def track_order(order_id: Optional[str] = None, ctx: Context | None = None
 
 @mcp_server.tool(
     name="cancel_order",
+    title="Cancel Active Order",
     description="Cancel an active order if it has not yet gone out for delivery or completed.",
+    annotations=_DESTRUCTIVE_ANNOTATIONS,
 )
 async def cancel_order(
     order_id: Optional[str] = None,
@@ -327,18 +377,82 @@ async def cancel_order(
 
 @mcp_server.tool(
     name="get_user_context",
+    title="Get User Profile & Context",
     description="Get the user's dietary profile, allergens, city, past order favorites, and time/weather context.",
+    annotations=_READ_ONLY_ANNOTATIONS,
 )
-async def get_user_context(ctx: Context | None = None) -> dict:
+async def get_user_context(ctx: Context | None = None) -> UserContextOutput:
     async with AsyncSessionLocal() as db:
         user = await _resolve_mcp_user(db, ctx)
         prefs = await get_user_preferences_service(db, user)
-        return {
-            "ok": True,
-            "profile": serialize_user(user),
-            "preferences": prefs,
-            "context": get_contextual_weather_time(user.city),
-        }
+        return UserContextOutput(
+            ok=True,
+            profile=serialize_user(user),
+            preferences=prefs,
+            context=get_contextual_weather_time(user.city),
+        )
+
+
+@mcp_server.resource(
+    "twiggy://profile",
+    name="user_safety_profile",
+    title="Authenticated User Safety & Delivery Profile",
+    description="Active diet, blocked allergens, delivery city, address, and default budget.",
+    mime_type="application/json",
+)
+async def resource_profile() -> str:
+    async with AsyncSessionLocal() as db:
+        user = await _resolve_mcp_user(db, None)
+        prefs = await get_user_preferences_service(db, user)
+        return json.dumps(
+            {
+                "profile": serialize_user(user),
+                "preferences": prefs,
+                "context": get_contextual_weather_time(user.city),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+
+@mcp_server.resource(
+    "twiggy://cart",
+    name="active_cart",
+    title="Authenticated User Active Cart",
+    description="Current cart items, total in ₹, delivery ETA, and safety threshold flags.",
+    mime_type="application/json",
+)
+async def resource_cart() -> str:
+    async with AsyncSessionLocal() as db:
+        user = await _resolve_mcp_user(db, None)
+        cart = await view_cart_service(db, user)
+        return json.dumps(cart, ensure_ascii=False, indent=2)
+
+
+@mcp_server.prompt(
+    name="order-safe-meal",
+    title="Order a Safe Meal via Twiggy",
+    description="Guided prompt enforcing Twiggy safety search, preview, and explicit confirmation.",
+)
+def prompt_order_safe_meal(craving: str = "spicy food under ₹300 within 30 minutes") -> str:
+    return (
+        f"Help me order '{craving}' via Twiggy MCP tools. "
+        "Respect my dietary and allergen restrictions strictly, search restaurants in my city, "
+        "add one matching safe dish, call preview_order, show the itemized preview with ETA and total, "
+        "and wait for my explicit 'yes' before calling place_order."
+    )
+
+
+@mcp_server.prompt(
+    name="reorder-usual",
+    title="Reorder My Usual Favorite",
+    description="Check past favorites with get_user_context and preview my usual dish before placing.",
+)
+def prompt_reorder_usual() -> str:
+    return (
+        "Check my order history via get_user_context, confirm the restaurant is open, add my usual dish "
+        "to cart, call preview_order, and ask for confirmation before placing."
+    )
 
 
 def _install_clean_json_error_handler() -> None:
@@ -375,7 +489,7 @@ def create_mcp_session_manager() -> StreamableHTTPSessionManager:
 _MCP_CORS_HEADERS: list[tuple[bytes, bytes]] = [
     (b"access-control-allow-origin", b"*"),
     (b"access-control-allow-methods", b"GET, POST, DELETE, OPTIONS"),
-    (b"access-control-allow-headers", b"Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID"),
+    (b"access-control-allow-headers", b"Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID, MCP-Protocol-Version"),
     (b"access-control-expose-headers", b"Mcp-Session-Id"),
 ]
 

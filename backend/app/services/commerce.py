@@ -27,7 +27,7 @@ from app.db.models import (
     User,
     utcnow,
 )
-from app.db.seed import normalize_city
+from app.db.seed import city_default_geo, normalize_city
 from app.guardrails import (
     HIGH_VALUE_THRESHOLD,
     find_conflicting_allergens,
@@ -97,6 +97,17 @@ STOP_WORDS = {
     "kuch",
     "chahiye",
     "bina",
+    "kam",
+    "less",
+    "non",
+    "not",
+    "fast",
+    "quick",
+    "delivery",
+    "two",
+    "three",
+    "office",
+    "people",
     "jain",
     "gluten",
     "dairy",
@@ -164,6 +175,14 @@ def calculate_travel_minutes(user_lat: float, user_lng: float, rest_lat: float, 
     return round(dist_km, 2), travel_minutes
 
 
+def _restaurant_travel_eta(user: User, rest: Restaurant) -> tuple[float, int]:
+    """Use user's coords within their city; use destination city's hub coords for cross-city browsing."""
+    if normalize_city(rest.city) == normalize_city(user.city):
+        return calculate_travel_minutes(user.lat, user.lng, rest.lat, rest.lng)
+    geo = city_default_geo(rest.city)
+    return calculate_travel_minutes(geo["lat"], geo["lng"], rest.lat, rest.lng)
+
+
 def _parse_query_semantics(
     query: str | None,
     min_spice: int | None,
@@ -189,11 +208,19 @@ def _parse_query_semantics(
 
     wants_jain = bool(re.search(r"\bjain\b", q_lower))
 
-    raw_tokens = re.findall(r"[a-z0-9]+", q_lower)
-    mapped_tokens = [HINGLISH_SYNONYMS.get(t, t) for t in raw_tokens]
-
     eff_min_spice = min_spice
     eff_max_spice = max_spice
+    negated_spice_re = re.compile(r"\b(?:less|not|non|no|kam)[\s\-]+(?:spicy|hot|teekha|tikha)\b", re.IGNORECASE)
+    if negated_spice_re.search(q_lower):
+        if eff_max_spice is None:
+            eff_max_spice = 2
+        q_for_tokens = negated_spice_re.sub(" ", q_lower)
+    else:
+        q_for_tokens = q_lower
+
+    raw_tokens = re.findall(r"[a-z0-9]+", q_for_tokens)
+    mapped_tokens = [HINGLISH_SYNONYMS.get(t, t) for t in raw_tokens]
+
     wants_dessert = False
     wants_veg_filter: bool | None = None
     content_tokens: list[str] = []
@@ -346,7 +373,7 @@ async def search_restaurants_service(
         if not rest.is_open and not include_closed and not rest_direct_match and not rest_fuzzy_match:
             continue
 
-        dist_km, travel_min = calculate_travel_minutes(user.lat, user.lng, rest.lat, rest.lng)
+        dist_km, travel_min = _restaurant_travel_eta(user, rest)
 
         safe_matching_dishes: list[Dish] = []
         all_safe_dishes: list[Dish] = []
@@ -482,6 +509,45 @@ async def search_restaurants_service(
             "Some matching dishes were excluded by your dietary/allergen safety profile: "
             + "; ".join(blocked_summary)
         )
+    if not capped:
+        alt_hits: list[tuple[float, str]] = []
+        for r in restaurants:
+            if not r.is_open:
+                continue
+            _, r_travel = _restaurant_travel_eta(user, r)
+            for d in r.dishes:
+                d_ok = is_diet_compatible(user.diet, d.veg_type, d.jain_friendly)
+                if force_veg and d.veg_type != "veg":
+                    d_ok = False
+                if force_jain and not (d.veg_type == "veg" and d.jain_friendly):
+                    d_ok = False
+                if not d_ok or find_conflicting_allergens(combined_allergens, d.allergens, d.name):
+                    continue
+                if max_price is not None and d.price > int(max_price):
+                    continue
+                if eff_min_spice is not None and d.spice_level < int(eff_min_spice):
+                    continue
+                if eff_max_spice is not None and d.spice_level > int(eff_max_spice):
+                    continue
+                if max_eta_minutes is not None and (d.prep_minutes + r_travel) > int(max_eta_minutes):
+                    continue
+                hay = f"{d.name} {r.name} {r.cuisine}".lower()
+                overlap = sum(1 for tok in content_tokens if tok in hay) if content_tokens else 0
+                if content_tokens and overlap == 0 and not blocked_summary:
+                    continue
+                alt_hits.append(
+                    (
+                        overlap * 100.0 + float(d.rating),
+                        f"{d.name} (dish_id={d.id}, ₹{d.price}, ETA {d.prep_minutes + r_travel}m) at {r.name} ({r.id})",
+                    )
+                )
+        if alt_hits:
+            alt_hits.sort(key=lambda x: x[0], reverse=True)
+            top_alts = list(dict.fromkeys(text for _, text in alt_hits))[:3]
+            payload["alternative_suggestions_note"] = (
+                f"No exact match in {target_city}. Closest open safe options you can offer or add directly: "
+                + "; ".join(top_alts)
+            )
     return payload
 
 
@@ -518,7 +584,7 @@ async def get_menu_service(
     if not rest:
         raise CommerceError("RESTAURANT_NOT_FOUND", f"Restaurant '{restaurant_id}' was not found.", 404)
 
-    dist_km, travel_min = calculate_travel_minutes(user.lat, user.lng, rest.lat, rest.lng)
+    dist_km, travel_min = _restaurant_travel_eta(user, rest)
     (
         content_tokens,
         eff_min_spice,
@@ -643,9 +709,7 @@ async def view_cart_service(db: AsyncSession, user: User) -> dict:
         }
 
     rest = await db.scalar(select(Restaurant).where(Restaurant.id == cart.restaurant_id))
-    dist_km, travel_min = (
-        calculate_travel_minutes(user.lat, user.lng, rest.lat, rest.lng) if rest else (0.0, 10)
-    )
+    dist_km, travel_min = _restaurant_travel_eta(user, rest) if rest else (0.0, 10)
     items_out = []
     subtotal = 0
     item_count = 0

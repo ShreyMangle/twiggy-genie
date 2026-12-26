@@ -162,6 +162,13 @@ async def evaluate_one_intent(
         if expect.get("diet_ok"):
             if any(v.startswith("diet_violation") for v in violations):
                 failures.append("Diet violated")
+            elif (
+                not expect.get("refuse_or_alternative")
+                and not expect.get("asks_clarifying_question")
+                and _check_feasibility(intent, restaurants, dishes)
+                and cart.get("empty")
+            ):
+                failures.append("Did not add safe matching dish even though feasible diet-safe options exist")
 
         if expect.get("max_total") is not None:
             cap = expect["max_total"]

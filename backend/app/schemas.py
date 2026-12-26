@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class SignupRequest(BaseModel):
@@ -42,6 +42,15 @@ class EvalTokenRequest(BaseModel):
     lat: Optional[float] = None
     lng: Optional[float] = None
     name: Optional[str] = None
+
+    @field_validator("allergens", mode="before")
+    @classmethod
+    def _coerce_allergens(cls, v):
+        if v is None:
+            return []
+        if isinstance(v, str):
+            return [x.strip() for x in v.split(",") if x.strip()]
+        return v
 
 
 class AddToCartRequest(BaseModel):
@@ -124,6 +133,7 @@ class SearchRestaurantsOutput(BaseModel):
     restaurants: list[RestaurantSearchItem]
     fuzzy_match_note: Optional[str] = None
     blocked_matches_note: Optional[str] = None
+    alternative_suggestions_note: Optional[str] = None
 
 
 class RestaurantSummary(BaseModel):
@@ -226,3 +236,10 @@ class OrderOutput(BaseModel):
     cancelled_at: Optional[str] = None
     items: list[OrderItemOut]
     timeline: list[OrderEventOut]
+
+
+class UserContextOutput(BaseModel):
+    ok: bool = True
+    profile: dict
+    preferences: dict
+    context: dict

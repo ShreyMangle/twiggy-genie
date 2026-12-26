@@ -82,6 +82,7 @@ function GenieWorkspace() {
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [profileModalTab, setProfileModalTab] = useState<"profile" | "mcp">("profile");
 
   const [listening, setListening] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
@@ -328,7 +329,10 @@ function GenieWorkspace() {
 
           <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={() => setShowProfileModal(true)}
+              onClick={() => {
+                setProfileModalTab("profile");
+                setShowProfileModal(true);
+              }}
               className="px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-1.5 hover:bg-emerald-100 transition"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
@@ -350,7 +354,10 @@ function GenieWorkspace() {
             </button>
 
             <button
-              onClick={() => setShowProfileModal(true)}
+              onClick={() => {
+                setProfileModalTab("mcp");
+                setShowProfileModal(true);
+              }}
               className="px-3 py-1.5 rounded-full bg-stone-900 text-white text-xs font-medium flex items-center gap-1.5 hover:bg-stone-800"
             >
               <Terminal className="w-3.5 h-3.5" /> MCP Config
@@ -530,6 +537,7 @@ function GenieWorkspace() {
         <ProfileAndMCPModal
           token={token}
           user={user}
+          initialTab={profileModalTab}
           onClose={() => setShowProfileModal(false)}
           onUpdated={(u) => {
             setUser(u);

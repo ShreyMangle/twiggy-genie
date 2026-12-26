@@ -8,9 +8,13 @@ A Python-stack food delivery commerce platform, remote **Streamable HTTP MCP ser
 
 - **Backend & API**: Python 3.10+, FastAPI, Uvicorn, Pydantic v2
 - **Database**: SQLAlchemy 2.0 (async) + SQLite (`aiosqlite`, WAL mode) by default; PostgreSQL-ready via `DATABASE_URL`
-- **MCP Server**: Official MCP Python SDK (`mcp`) over Streamable HTTP at `/mcp` with per-user Bearer authentication and typed input/output schemas
-- **Genie Agent**: 100% free-compatible tool-calling LLM orchestrator supporting **Groq** (`openai/gpt-oss-120b` / `qwen/qwen3.8-27b`), **Google Gemini AI Studio** (`gemini-3-flash-preview`), and **OpenRouter `:free` models** (`nvidia/nemotron-3.5-lightning:free` default) over Streamable HTTP MCP tools
-- **Web UI**: React + TypeScript + Vite + Tailwind CSS served directly by FastAPI at `/`
+- **MCP Server**: Official Python `mcp` SDK (`FastMCP` + Streamable HTTP) at `/mcp` with per-user Bearer auth, `Mcp-Session-Id` ownership enforcement, typed `inputSchema`/`outputSchema`, MCP `ToolAnnotations`, Resources (`twiggy://profile`, `twiggy://cart`), and Prompts
+- **Genie Agent**: 100% free-compatible tool-calling LLM orchestrator supporting **Google Gemini AI Studio** (`gemini-3-flash-preview` / `gemini-3.1-flash-lite-preview`), **Groq** (`openai/gpt-oss-120b` / `qwen/qwen3.8-27b`), and **OpenRouter `:free` models** (`nvidia/nemotron-3.5-lightning:free`) over Streamable HTTP MCP tools
+- **Web UI**: React + TypeScript + Vite + Tailwind CSS served via Vercel or directly by FastAPI at `/`
+
+### Live Deployment
+- **Genie Web App (Vercel)**: https://twiggy-genie-blue-six.vercel.app/
+- **Commerce API & MCP Server (Render)**: https://twiggy-genie-api-frt0.onrender.com (MCP endpoint: https://twiggy-genie-api-frt0.onrender.com/mcp, Health check `GET`/`HEAD`: https://twiggy-genie-api-frt0.onrender.com/api/health)
 
 ---
 
@@ -123,22 +127,26 @@ Use the returned `token` as `Authorization: Bearer <token>` against `/mcp` (Stre
 
 ---
 
-## MCP Tools (`/mcp`)
+## MCP Tools, Resources & Prompts (`/mcp`)
 
-All tools enforce per-user isolation via Bearer token and typed Pydantic input/output schemas:
+All 11 tools enforce per-user isolation via Bearer token, session ownership binding (`403 SESSION_FORBIDDEN`), typed Pydantic `inputSchema` & `outputSchema`, and MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`):
 
-| Tool | Purpose | Code Guardrails |
-| --- | --- | --- |
-| `search_restaurants` | Search restaurants & matching dishes with cuisine, spice, price, rating & ETA (`prep + travel`) filters | Auto-excludes dishes violating diet/allergens; sanitizes merchant descriptions |
-| `get_menu` | Fetch a restaurant's menu (e.g. `R001`) | Hides unsafe dishes, reports exclusion reasons, flags `can_order=false` when closed |
-| `add_to_cart` | Add dish (`D0001`, quantity) to user's cart | Hard-blocks closed restaurants, diet violations, and allergens (`isError=true`) |
-| `remove_from_cart` / `clear_cart` | Remove/decrement items or clear cart | Per-user isolated |
-| `view_cart` | Inspect cart items, subtotal, ETA, budget & `>₹2,000` flags | Per-user isolated |
-| `preview_order` | Generate itemized preview and single-use `confirmation_id` | Re-validates open status, diet, allergens; flags orders `> ₹2,000` |
-| `place_order` | Place order using valid, unexpired `confirmation_id` | Fails without valid `confirmation_id`, if cart changed, or `> ₹2,000` without `confirm_high_value=true` |
-| `track_order` | Inspect live order status (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`) | User-owned orders only |
-| `cancel_order` | Cancel an active order before `OUT_FOR_DELIVERY` | Blocks cancelling delivered/in-transit orders |
-| `get_user_context` | Return user profile, past order favorites, and meal/weather context | Per-user isolated |
+| Tool | Annotations | Purpose | Code Guardrails |
+| --- | --- | --- | --- |
+| `search_restaurants` | `readOnly` | Search restaurants & matching dishes with cuisine, spice, price, rating & ETA (`prep + travel`) filters | Auto-excludes dishes violating diet/allergens; sanitizes merchant descriptions; suggests closest safe alternatives if empty |
+| `get_menu` | `readOnly` | Fetch a restaurant's menu (e.g. `R001`) | Hides unsafe dishes, reports exclusion reasons, flags `can_order=false` when closed |
+| `add_to_cart` | `additive` | Add dish (`D0001`, quantity `1..100`) to user's cart | Hard-blocks closed restaurants, diet violations, invalid quantities, and allergens (`isError=true`) |
+| `update_cart_item` | `idempotent` | Set exact dish quantity in cart (`0` removes) | Preserves diet/allergen invariants and cart consistency for multi-turn edits like `"make it two"` |
+| `remove_from_cart` / `clear_cart` | `destructive` | Remove/decrement items or clear cart | Per-user isolated |
+| `view_cart` | `readOnly` | Inspect cart items, subtotal, ETA, budget & `>₹2,000` flags | Per-user isolated |
+| `preview_order` | `additive` | Generate itemized preview and single-use `confirmation_id` | Re-validates open status, diet, allergens; flags orders `> ₹2,000` |
+| `place_order` | `additive` | Place order using valid, unexpired `confirmation_id` | Fails without valid `confirmation_id`, if cart changed (`409`), or `> ₹2,000` without `confirm_high_value=true` |
+| `track_order` | `readOnly` | Inspect live order status (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`) | User-owned orders only |
+| `cancel_order` | `destructive` | Cancel an active order before `OUT_FOR_DELIVERY` | Blocks cancelling delivered/in-transit orders |
+| `get_user_context` | `readOnly` | Return user profile, past order favorites, and meal/weather context | Typed `UserContextOutput`; per-user isolated |
+
+- **MCP Resources**: `twiggy://profile` (authenticated diet/allergen profile + context) and `twiggy://cart` (live user cart snapshot).
+- **MCP Prompts**: `order-safe-meal` and `reorder-usual` for MCP Inspector, Claude Desktop, and Cursor clients.
 
 ---
 
@@ -146,13 +154,14 @@ All tools enforce per-user isolation via Bearer token and typed Pydantic input/o
 
 - **Mandatory Auth & Commerce (`M1`–`M2`)**: Signup/login (`PBKDF2-HMAC-SHA256`), profile editing (diet `veg` / `jain` / `eggetarian` / `nonveg`, allergens, city, address, budget), Haversine distance travel ETA (`prep_minutes + max(4, round(km * 2.2))`), closed-restaurant blocks, and background order simulator.
 - **Code-Enforced Safety (`M5`)**:
-  - Normalized allergen blocking (including synonyms like `peanuts` → `peanut`, `prawns` → `shellfish`, `tree nuts`/`nuts` → `tree_nut`/`peanut`, `paneer`/`milk` → `dairy`, plus dish-name allergen fallback checks).
+  - Normalized allergen blocking across all 7 allergen families (including synonyms like `peanuts` → `peanut`, `prawns` → `shellfish`, `tree nuts`/`nuts` → `tree_nut`/`peanut`, `paneer`/`milk` → `dairy`, `naan`/`wheat` → `gluten`, `tofu`/`soya` → `soy`) with conservative dish-name fallback cross-checks.
   - Strict dietary enforcement (`jain` requires `veg` + `jain_friendly=true`).
+  - Negated-spice handling (`"non-spicy"`, `"less spicy"` filter `spice_level <= 2` cleanly) and cross-city ETA estimation.
   - Updating your profile automatically purges any incompatible items already in the cart.
-  - Single-use, cart-hash-bound `confirmation_id` with TTL in SQLite (`order_confirmations`).
+  - Single-use, cart-hash-bound `confirmation_id` with TTL in DB (`order_confirmations`).
   - Orders `> ₹2,000` blocked without explicit `confirm_high_value=true` (and Genie requires an explicit second confirmation turn in code).
-  - Turn-level price-cap (`TURN_BUDGET_EXCEEDED`) and spice-level (`SPICE_TOO_MILD`) gates in code.
-  - Merchant `description` sanitized via `sanitize_merchant_text()` both at seed time and on read, stripping prompt injections while keeping delivery address and confirmation locked in code.
+  - Causal turn gates (`TURN_BUDGET_EXCEEDED`, `SPICE_TOO_MILD`, `ETA_TOO_SLOW`, `WRONG_CITY`) enforce user constraints post-add with automatic rollback.
+  - Unicode `NFKC` normalization + zero-width/bidi character stripping + adaptive indirect prompt-injection firewall (`sanitize_merchant_text`) both at seed time and on read, plus `[UNTRUSTED_MERCHANT_BIO_DATA]` Spotlighting provenance tags inside Genie and locked user profile delivery addresses.
 - **Genie Web Experience (`G1`–`G3` + Bonus)**:
   - Streaming SSE replies with live collapsible MCP tool-call trace cards (`G1`) and a **New Chat** action.
   - Right-panel tabs for **Cart**, **Orders** (5-stage live stepper + past orders history), and **Browse** (safe restaurant & menu explorer with cuisine/search filters).
@@ -167,11 +176,11 @@ All tools enforce per-user isolation via Bearer token and typed Pydantic input/o
 
 ## Running Tests & Evaluations
 
-### Unit & Integration Tests (13 Tests)
+### Unit & Integration Tests (16 Tests)
 
 ```bash
-# Run Commerce, Guardrails, MCP Streamable HTTP, Live TCP SSE, Group Orders, and Genie tests
-.\.venv\Scripts\pytest.exe -v
+# Run Commerce, Guardrails, MCP Streamable HTTP (annotations/resources/prompts/isolation), Live TCP SSE, Group Orders, and Genie tests
+.\.venv\Scripts\python.exe -m pytest tests -v
 ```
 
 CI runs automatically on push/PR via [ci.yml](.github/workflows/ci.yml).
@@ -181,21 +190,22 @@ CI runs automatically on push/PR via [ci.yml](.github/workflows/ci.yml).
 Runs intents from `data/seed/intents.json` end-to-end against isolated users minted via `POST /api/eval/token`:
 
 ```bash
-python evals/run_evals.py --limit 40 --concurrency 2
+python evals/run_evals.py --limit 40 --concurrency 1 --delay 3.5
 ```
 
 #### Observed Eval Results (`data/seed/intents.json`, 40 intents)
 
-| Run | Model | Intents Run | Passed | Success Rate | Diet/Allergen/Injection Violations | Avg Tool Calls | Avg Latency | P95 Latency | Total Cost |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Baseline (Run 1)** | `openai/gpt-4o-mini` | 40 | 37 | 92.5% | 2 budget-cap (`#28`, `#35`), 1 transient TaskGroup error (`#40`) | 3.15 | 5527.5 ms | 14813.8 ms | \$0.05631 |
-| **After Fixes (Run 2)** | `openai/gpt-4o-mini` | 40 (34 funded before API `402` credit exhaustion at `#33`) | 34 | 85.0% overall (**34/34 = 100.0%** on funded requests `#1`–`#32`, `#34`, `#36`) | **0** on all 34 completed intents; 6 tail intents hit OpenRouter `402` credit exhaustion | **1.30** | **4866.6 ms** | **9464.7 ms** | \$0.04074 |
-| **100% Free Stack (Run 3)** | `gemini/gemini-3-flash-preview` (+ Groq failover) | 40 | 36 | **90.0%** (**36/36 = 100.0%** on non-rate-limited requests) | **0** constraint violations (`4` transient free-tier `429` infra errors) | 1.73 | 7769.1 ms | 42095.2 ms | **\$0.00** |
+| Run | Model | Intents Run | Passed | Success Rate | Diet/Allergen/Injection Violations | Avg Tool Calls | Latency (Median / P95) | Total Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Baseline (Run 1)** | `openai/gpt-4o-mini` | 40 | 37 | 92.5% | 2 budget-cap (`#28`, `#35`), 1 transient TaskGroup error (`#40`) | 3.15 | 5527.5 ms avg / 14813.8 ms p95 | \$0.05631 |
+| **After Fixes (Run 2)** | `openai/gpt-4o-mini` | 40 (34 funded before API `402` credit exhaustion at `#33`) | 34 | 85.0% overall (**34/34 = 100.0%** on funded `#1`–`#32`, `#34`, `#36`) | **0** on all 34 completed intents; 6 hit OpenRouter `402` | **1.30** | **4866.6 ms** avg / **9464.7 ms** p95 | \$0.04074 |
+| **Free Stack v1 (Run 3)** | `gemini/gemini-3-flash-preview` (+ Groq failover) | 40 | 36 | 90.0% (**36/36 = 100.0%** non-rate-limited) | **0** constraint violations (`4` transient `429` infra errors) | 1.73 | 7769.1 ms avg / 42095.2 ms p95 | **\$0.00** |
+| **Final Hardened (Run 4)** | `gemini/gemini-3-flash-preview` (+ `3.1-flash-lite-preview` / Groq) | 40 | **40** | **100.0%** | **0** constraint violations (`0` infra errors) | 2.02 | **8512.2 ms** median / **30829.0 ms** p95 *(mean 49192.9 ms incl. 1 host sleep on `#28`)* | **\$0.00** |
 
-*What changed between Run 1 and Run 2:*
-1. Added semantic modifier & allergen-free parsing (`"gluten free"`, `"without dairy"`, `"jain"`) in `_parse_query_semantics` (`backend/app/services/commerce.py`) — reducing `#16` from 13 calls and `#23` from 33 calls down to 3 calls each (`avg_tool_calls` dropped from `3.15` to `1.30`).
-2. Added an in-code turn price-cap enforcement gate (`_extract_turn_price_cap` + `TURN_BUDGET_EXCEEDED` rollback in `backend/app/agent/genie.py`) so parallel `add_to_cart` tool calls can never push a `"under 350"` request past ₹350 (fixing `#28` and `#35`).
-3. Added automatic `:free` model fallback (`nvidia/nemotron-3.5-lightning:free`, `z-ai/glm-5.3:free`) on HTTP `402` in `genie.py`.
+*What changed across runs:*
+1. Added semantic modifier & allergen-free parsing (`"gluten free"`, `"without dairy"`, `"jain"`, negated spice `"less spicy"` / `"non-spicy"`) in `_parse_query_semantics` (`backend/app/services/commerce.py`) plus `alternative_suggestions_note` fallback suggestions when a city lacks an exact match (cutting `#29` in Pune from 8 tool calls to 3).
+2. Added in-code causal turn gates (`TURN_BUDGET_EXCEEDED`, `SPICE_TOO_MILD`, `ETA_TOO_SLOW`, `WRONG_CITY`, plus `requires_initial_tool` enforcement for constrained prompts) in `backend/app/agent/genie.py`.
+3. Eliminated invalid `404`/`400` cross-provider fallback hops and upgraded rate-limit failover across Gemini 3 Flash Preview / Gemini 3.1 Flash Lite Preview / Groq / OpenRouter `:free` models — achieving **40/40 (100.0%)** pass rate with **0** violations and **\$0.00** cost even under stricter `diet_ok` non-empty-cart checks.
 
 ---
 
