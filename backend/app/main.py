@@ -67,6 +67,7 @@ def create_app() -> tuple[MCPRouterASGI, FastAPI]:
     fapp.include_router(chat_router)
 
     @fapp.get("/api/health")
+    @fapp.head("/api/health", include_in_schema=False)
     async def health() -> dict:
         return {"ok": True, "service": "twiggy-genie", "mcp_endpoint": "/mcp"}
 
@@ -78,6 +79,7 @@ def create_app() -> tuple[MCPRouterASGI, FastAPI]:
         )
 
     @fapp.get("/{full_path:path}")
+    @fapp.head("/{full_path:path}", include_in_schema=False)
     async def serve_spa(full_path: str):
         if full_path.startswith("api/") or full_path == "mcp":
             return {"ok": False, "error": "NOT_FOUND"}

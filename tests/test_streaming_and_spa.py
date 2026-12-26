@@ -51,14 +51,18 @@ async def test_spa_bundle_demo_login_and_chat_stream_sse(live_app):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=live_app), base_url="http://testserver", timeout=60.0
     ) as client:
-        # 1. SPA index & health
+        # 1. SPA index & health (GET + HEAD for UptimeRobot)
         h = await client.get("/api/health")
         assert h.status_code == 200
         assert h.json()["ok"] is True
+        h_head = await client.head("/api/health")
+        assert h_head.status_code == 200
 
         root = await client.get("/")
         assert root.status_code == 200
         assert "Twiggy Genie" in root.text
+        root_head = await client.head("/")
+        assert root_head.status_code == 200
 
         # 2. Seeded demo login + preferences context
         lg = await client.post("/api/auth/login", json={"email": "demo@twiggy.in", "password": "twiggy123"})
