@@ -129,7 +129,7 @@ Use the returned `token` as `Authorization: Bearer <token>` against `/mcp` (Stre
 
 ## MCP Tools, Resources & Prompts (`/mcp`)
 
-All 11 tools enforce per-user isolation via Bearer token, session ownership binding (`403 SESSION_FORBIDDEN`), typed Pydantic `inputSchema` & `outputSchema`, and MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`):
+All 12 tools enforce per-user isolation via Bearer token, session ownership binding (`403 SESSION_FORBIDDEN`), typed Pydantic `inputSchema` & `outputSchema`, and MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`):
 
 | Tool | Annotations | Purpose | Code Guardrails |
 | --- | --- | --- | --- |

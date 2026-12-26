@@ -62,7 +62,7 @@ Informed by recent indirect prompt injection literature (*AttriGuard*, USENIX Se
 
 ### 4. MCP Specification Alignment & Client Interoperability
 
-- All 11 MCP tools declare typed Pydantic `inputSchema`, `outputSchema` (including `UserContextOutput`), and MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint=False`) so MCP Inspector, Claude Desktop, and Cursor distinguish read queries from cart/order mutations.
+- All 12 MCP tools declare typed Pydantic `inputSchema`, `outputSchema` (including `UserContextOutput`), and MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint=False`) so MCP Inspector, Claude Desktop, and Cursor distinguish read queries from cart/order mutations.
 - Exposes MCP Resources (`twiggy://profile`, `twiggy://cart`) and Prompts (`order-safe-meal`, `reorder-usual`) bound to the same per-request Bearer user context, plus `GET`/`HEAD` `/api/health` for uptime monitoring and `MCP-Protocol-Version` / `Mcp-Session-Id` CORS headers.
 
 ### 5. Real Eval Failure & Fix Case Studies
