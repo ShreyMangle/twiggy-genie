@@ -38,6 +38,7 @@ from app.services.commerce import (
     remove_from_cart_service,
     search_restaurants_service,
     track_order_service,
+    update_cart_item_service,
     view_cart_service,
 )
 
@@ -186,6 +187,24 @@ async def add_to_cart(
                 quantity=quantity,
                 replace_cart=replace_cart,
             )
+            return CartOutput(**res)
+        except CommerceError as exc:
+            _raise_tool_error(exc)
+
+
+@mcp_server.tool(
+    name="update_cart_item",
+    description="Set an exact quantity for a dish already in the cart (quantity=0 removes it).",
+)
+async def update_cart_item(
+    dish_id: str,
+    quantity: int,
+    ctx: Context | None = None,
+) -> CartOutput:
+    async with AsyncSessionLocal() as db:
+        user = await _resolve_mcp_user(db, ctx)
+        try:
+            res = await update_cart_item_service(db, user, dish_id=dish_id, quantity=quantity)
             return CartOutput(**res)
         except CommerceError as exc:
             _raise_tool_error(exc)

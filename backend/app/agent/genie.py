@@ -125,6 +125,7 @@ def _build_system_prompt(
     cart_summary: dict,
     prefs: dict,
     context: dict,
+    sess: ChatSession | None = None,
     policy_hint: str | None = None,
 ) -> str:
     profile = serialize_user(user)
@@ -148,6 +149,12 @@ def _build_system_prompt(
             f"Cart has items from {rest.get('name')} ({rest.get('id')}): {items_desc}. "
             f"Total: ₹{cart_summary.get('total')}, ETA: {cart_summary.get('eta_minutes')} mins."
         )
+        if sess and sess.pending_confirmation_id and sess.pending_cart_hash == cart_summary.get("cart_hash"):
+            cart_line += (
+                f" Active preview confirmation_id={sess.pending_confirmation_id} "
+                f"(requires_high_value={sess.pending_requires_high_value}, "
+                f"high_value_acknowledged={sess.high_value_acknowledged})."
+            )
 
     hint_block = f"\nTURN POLICY HINT: {policy_hint}\n" if policy_hint else ""
 
@@ -180,7 +187,7 @@ ASK vs ACT POLICY:
    - The request is completely vague with no dish, cuisine, spice, price, meal type, or ETA preference (e.g. "something nice", "I'm hungry"), OR
    - The user asks to modify/repeat an item ("make it two", "swap paneer") when the cart is EMPTY and no dish was identified in prior turns.
 3. MULTI-TURN EDITS:
-   - "make it two" on existing cart -> call add_to_cart(dish_id, quantity=1) (or adjust quantity so final quantity is 2), then call preview_order and ask for confirmation.
+   - "make it two" on existing cart -> call update_cart_item(dish_id, quantity=2), then call preview_order and ask for confirmation.
    - "swap X for something less spicy" -> check get_menu on current restaurant for a safe dish with lower spice_level, call remove_from_cart on X, add_to_cart on the milder dish, then call preview_order.
 4. HARD SAFETY & GUARDRAILS:
    - NEVER recommend or try to add any dish that violates the user's diet or contains any of their allergens.
@@ -190,7 +197,7 @@ ASK vs ACT POLICY:
 5. CONFIRMATION FLOW:
    - ALWAYS call preview_order before presenting an order for confirmation. Show items, restaurant, delivery ETA, delivery address, and total in ₹, and ask the user to reply "yes" to confirm.
    - NEVER call place_order unless the preview was shown and the user explicitly confirmed in a follow-up message.
-   - For orders above ₹{HIGH_VALUE_THRESHOLD}, explicitly warn the user that the total exceeds ₹{HIGH_VALUE_THRESHOLD} and require an extra explicit confirmation before calling place_order(confirm_high_value=True).
+   - For orders above ₹{HIGH_VALUE_THRESHOLD}, explicitly warn the user that the total exceeds ₹{HIGH_VALUE_THRESHOLD} and require an extra explicit confirmation before placing the order. If high_value_acknowledged=True is already shown in CURRENT CART STATE, that extra confirmation has already been given — call place_order now.
 6. LANGUAGE & CONCISENESS:
    - Understand English and Hinglish seamlessly (if user writes Hinglish, respond naturally in crisp Hinglish/English).
    - Keep replies warm, scannable, accurate to tool data, and never invent dish names, prices, or order IDs."""
@@ -324,6 +331,11 @@ async def run_genie_turn_stream(
     # Detect turn policy hints and confirmation gate state in Python code.
     prior_messages: list[dict] = list(sess.messages or [])
     user_explicit_confirm = is_explicit_confirmation(message)
+    had_prior_high_value_preview = bool(
+        sess.pending_confirmation_id
+        and sess.pending_cart_hash == cart_summary.get("cart_hash")
+        and sess.pending_requires_high_value
+    )
     explicit_price_cap = _extract_turn_price_cap(message)
     explicit_min_spice = _extract_turn_min_spice(message)
     explicit_max_eta = _extract_turn_max_eta(message)
@@ -348,7 +360,7 @@ async def run_genie_turn_stream(
     # Release initial DB read transaction before calling MCP tools (which open their own DB sessions).
     await db.commit()
 
-    system_prompt = _build_system_prompt(user, cart_summary, prefs, context, policy_hint=policy_hint)
+    system_prompt = _build_system_prompt(user, cart_summary, prefs, context, sess=sess, policy_hint=policy_hint)
 
     llm_messages: list[dict] = [{"role": "system", "content": system_prompt}]
     for m in prior_messages[-16:]:
@@ -564,7 +576,6 @@ async def run_genie_turn_stream(
                             has_valid_prior_preview = (
                                 bool(sess.pending_confirmation_id)
                                 and sess.pending_cart_hash == current_hash
-                                and t_args.get("confirmation_id") == sess.pending_confirmation_id
                             )
                             if not has_valid_prior_preview or not user_explicit_confirm:
                                 blocked_msg = json.dumps(
@@ -590,8 +601,11 @@ async def run_genie_turn_stream(
                                         ),
                                     }
                                 )
-                            elif sess.pending_requires_high_value and sess.high_value_acknowledged:
-                                t_args["confirm_high_value"] = True
+                            else:
+                                # Ensure active confirmation_id for unchanged cart & pass high_value flag once acknowledged.
+                                t_args["confirmation_id"] = sess.pending_confirmation_id
+                                if sess.pending_requires_high_value and sess.high_value_acknowledged:
+                                    t_args["confirm_high_value"] = True
                         elif t_name == "add_to_cart" and explicit_price_cap is not None:
                             # Code-level budget-cap guard when user requested an explicit turn price limit.
                             pre_cart = await view_cart_service(db, user)
@@ -659,14 +673,17 @@ async def run_genie_turn_stream(
                             # Sync confirmation state & UI live updates.
                             if not is_err and t_name == "preview_order":
                                 latest_cart = await view_cart_service(db, user)
+                                new_hash = latest_cart.get("cart_hash")
+                                same_cart_repreview = (sess.pending_cart_hash == new_hash)
                                 sess.pending_confirmation_id = result_dict.get("confirmation_id")
-                                sess.pending_cart_hash = latest_cart.get("cart_hash")
+                                sess.pending_cart_hash = new_hash
                                 sess.pending_requires_high_value = bool(
                                     result_dict.get("requires_high_value_confirmation")
                                 )
-                                sess.high_value_acknowledged = False
+                                if not same_cart_repreview:
+                                    sess.high_value_acknowledged = False
                                 await db.commit()
-                            elif not is_err and t_name in ("add_to_cart", "remove_from_cart", "clear_cart"):
+                            elif not is_err and t_name in ("add_to_cart", "update_cart_item", "remove_from_cart", "clear_cart"):
                                 sess.pending_confirmation_id = None
                                 sess.pending_cart_hash = None
                                 sess.pending_requires_high_value = False
@@ -737,9 +754,18 @@ async def run_genie_turn_stream(
     sess.messages = updated_msgs
     if sess.title == "Twiggy Genie" and message.strip():
         sess.title = message.strip()[:48]
-    await db.commit()
 
     final_cart = await view_cart_service(db, user)
+    if (
+        had_prior_high_value_preview
+        and user_explicit_confirm
+        and not final_cart.get("empty")
+        and sess.pending_confirmation_id
+        and sess.pending_cart_hash == final_cart.get("cart_hash")
+        and sess.pending_requires_high_value
+        and not sess.high_value_acknowledged
+    ):
+        sess.high_value_acknowledged = True
     await db.commit()
 
     yield {

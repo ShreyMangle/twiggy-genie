@@ -128,10 +128,24 @@ async function apiFetch<T>(path: string, token: string | null, opts: RequestInit
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
-  const resp = await fetch(apiUrl(path), { ...opts, headers });
+  let resp: Response;
+  try {
+    resp = await fetch(apiUrl(path), { ...opts, headers });
+  } catch {
+    throw new Error(
+      "Unable to reach Twiggy API (the server may be waking up or VITE_API_URL is misconfigured). Please retry in a few seconds."
+    );
+  }
+  const ct = resp.headers.get("content-type") || "";
+  if (ct.includes("text/html")) {
+    throw new Error(
+      "Twiggy API returned HTML instead of JSON. Ensure VITE_API_URL is set to the Render backend URL in Vercel."
+    );
+  }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const msg = data?.detail?.message || data?.message || `HTTP ${resp.status}`;
+    const detailMsg = typeof data?.detail === "string" ? data.detail : data?.detail?.message;
+    const msg = detailMsg || data?.message || `HTTP ${resp.status}`;
     throw new Error(msg);
   }
   return data as T;
@@ -349,36 +363,46 @@ export async function streamChatTurn(
   const decoder = new TextDecoder();
   let buffer = "";
 
+  const dispatchFrame = (part: string) => {
+    const lines = part.split("\n");
+    let evtType = "message";
+    let dataStr = "";
+    for (const line of lines) {
+      if (line.startsWith("event:")) evtType = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+    }
+    if (!dataStr) return;
+    try {
+      const parsed = JSON.parse(dataStr);
+      if (evtType === "session") handlers.onSession?.(parsed.session_id);
+      else if (evtType === "token") handlers.onToken?.(parsed.text);
+      else if (evtType === "tool_start") handlers.onToolStart?.(parsed.tool, parsed.args);
+      else if (evtType === "tool_result") handlers.onToolResult?.(parsed);
+      else if (evtType === "cart_updated") handlers.onCartUpdated?.(parsed.cart);
+      else if (evtType === "order_updated") handlers.onOrderUpdated?.(parsed.order);
+      else if (evtType === "done") handlers.onDone?.(parsed);
+      else if (evtType === "error") handlers.onError?.(parsed.message || "Error");
+    } catch {
+      // Ignore partial non-JSON frame
+    }
+  };
+
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
 
     const parts = buffer.split("\n\n");
     buffer = parts.pop() || "";
 
     for (const part of parts) {
-      const lines = part.split("\n");
-      let evtType = "message";
-      let dataStr = "";
-      for (const line of lines) {
-        if (line.startsWith("event:")) evtType = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-      }
-      if (!dataStr) continue;
-      try {
-        const parsed = JSON.parse(dataStr);
-        if (evtType === "session") handlers.onSession?.(parsed.session_id);
-        else if (evtType === "token") handlers.onToken?.(parsed.text);
-        else if (evtType === "tool_start") handlers.onToolStart?.(parsed.tool, parsed.args);
-        else if (evtType === "tool_result") handlers.onToolResult?.(parsed);
-        else if (evtType === "cart_updated") handlers.onCartUpdated?.(parsed.cart);
-        else if (evtType === "order_updated") handlers.onOrderUpdated?.(parsed.order);
-        else if (evtType === "done") handlers.onDone?.(parsed);
-        else if (evtType === "error") handlers.onError?.(parsed.message || "Error");
-      } catch {
-        // Ignore partial non-JSON frame
-      }
+      dispatchFrame(part);
+    }
+  }
+  buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n").trim();
+  if (buffer) {
+    for (const part of buffer.split("\n\n")) {
+      dispatchFrame(part);
     }
   }
 }

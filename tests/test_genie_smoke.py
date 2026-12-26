@@ -182,3 +182,43 @@ async def test_genie_swap_less_spicy_clarify_and_injection_trap(live_app):
             assert "peanut" not in it["allergens"]
         orders_inj = (await client.get("/api/orders", headers=h_inj)).json()["orders"]
         assert len(orders_inj) == 0
+
+
+@pytest.mark.asyncio
+async def test_genie_high_value_2000_double_confirmation(live_app):
+    if not _has_llm_key():
+        pytest.skip("No LLM API key set")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=live_app), base_url="http://testserver", timeout=60.0
+    ) as client:
+        tok = (
+            await client.post(
+                "/api/eval/token",
+                json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500},
+            )
+        ).json()["token"]
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        # Seed high-value cart: 7 x D0001 = ₹2,401 (> ₹2,000)
+        add_r = await client.post("/api/cart/items", headers=headers, json={"dish_id": "D0001", "quantity": 7})
+        assert add_r.status_code == 200
+        assert add_r.json()["total"] > 2000
+
+        # Turn 1: Checkout preview (> ₹2,000), must NOT auto-place
+        r1 = await client.post("/api/chat", headers=headers, json={"message": "preview and checkout my cart"})
+        assert r1.status_code == 200
+        sid = r1.json()["session_id"]
+        assert len((await client.get("/api/orders", headers=headers)).json()["orders"]) == 0
+
+        # Turn 2: First confirmation "yes" -> code guardrail demands extra confirmation for > ₹2,000
+        r2 = await client.post("/api/chat", headers=headers, json={"session_id": sid, "message": "yes"})
+        assert r2.status_code == 200
+        assert len((await client.get("/api/orders", headers=headers)).json()["orders"]) == 0
+
+        # Turn 3: Second confirmation "yes" -> places high-value order cleanly
+        r3 = await client.post("/api/chat", headers=headers, json={"session_id": sid, "message": "yes"})
+        assert r3.status_code == 200
+        orders = (await client.get("/api/orders", headers=headers)).json()["orders"]
+        assert len(orders) == 1
+        assert orders[0]["total_amount"] > 2000

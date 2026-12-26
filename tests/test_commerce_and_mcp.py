@@ -253,6 +253,7 @@ async def test_mcp_streamable_http_server_end_to_end(live_app):
                     "search_restaurants",
                     "get_menu",
                     "add_to_cart",
+                    "update_cart_item",
                     "view_cart",
                     "preview_order",
                     "place_order",
@@ -286,6 +287,14 @@ async def test_mcp_streamable_http_server_end_to_end(live_app):
                 # Add valid Jain dish D0005 (Idli Sambar, jain_friendly=True, allergens=[])
                 good_add = await session.call_tool("add_to_cart", {"dish_id": "D0005", "quantity": 1})
                 assert not good_add.isError
+
+                # Multi-turn edit via MCP: set exact quantity to 2, then back to 1
+                upd_res = await session.call_tool("update_cart_item", {"dish_id": "D0005", "quantity": 2})
+                assert not upd_res.isError
+                assert json.loads(upd_res.content[0].text)["item_count"] == 2
+                upd_back = await session.call_tool("update_cart_item", {"dish_id": "D0005", "quantity": 1})
+                assert not upd_back.isError
+                assert json.loads(upd_back.content[0].text)["item_count"] == 1
 
                 # Preview and place via MCP
                 prev_res = await session.call_tool("preview_order", {})

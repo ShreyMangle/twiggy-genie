@@ -63,6 +63,14 @@ export function App() {
   const pathGroupMatch = window.location.pathname.match(/^\/group\/([^/]+)$/);
   const groupParam = urlParams.get("group") || (pathGroupMatch ? pathGroupMatch[1] : null);
 
+  if (groupParam) {
+    return <GroupOrderPage groupId={groupParam} />;
+  }
+
+  return <GenieWorkspace />;
+}
+
+function GenieWorkspace() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("twiggy_token"));
   const [user, setUser] = useState<UserProfile | null>(null);
   const [cart, setCart] = useState<CartData | null>(null);
@@ -79,10 +87,6 @@ export function App() {
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const recognitionRef = useRef<SpeechRecLike | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-
-  if (groupParam) {
-    return <GroupOrderPage groupId={groupParam} />;
-  }
 
   const refreshSidebarData = async (tok: string) => {
     try {
@@ -291,7 +295,8 @@ export function App() {
     !streaming &&
     cart &&
     !cart.empty &&
-    lastAssistant?.tool_calls?.some((t) => t.tool === "preview_order" && !t.is_error);
+    lastAssistant?.tool_calls?.some((t) => t.tool === "preview_order" && !t.is_error) &&
+    !lastAssistant?.tool_calls?.some((t) => t.tool === "place_order" && !t.is_error);
 
   return (
     <div className="min-h-screen bg-stone-50 flex flex-col">

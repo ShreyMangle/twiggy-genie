@@ -91,9 +91,9 @@ async def create_eval_token(payload: EvalTokenRequest, db: AsyncSession = Depend
         budget = payload.budget if payload.budget is not None else (payload.default_budget or 500)
         user, token = await create_eval_user_and_token(
             db,
-            diet=payload.diet,
-            allergens=payload.allergens,
-            city=payload.city,
+            diet=payload.diet or "veg",
+            allergens=payload.allergens or [],
+            city=payload.city or "Bengaluru",
             budget=budget,
             address=payload.address,
             lat=payload.lat,

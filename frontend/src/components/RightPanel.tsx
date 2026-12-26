@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -58,6 +58,29 @@ export const RightPanel: React.FC<Props> = ({
   const [selectedMenu, setSelectedMenu] = useState<Awaited<ReturnType<typeof api.getMenu>> | null>(null);
 
   const activeOrder = orders[0] || null;
+  const hadCartItemsRef = useRef(false);
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (cart && !cart.empty) {
+      hadCartItemsRef.current = true;
+    }
+    if (!hadCartItemsRef.current) {
+      orders.forEach((o) => knownOrderIdsRef.current.add(o.order_id));
+      return;
+    }
+    const topOrder = orders[0];
+    if (
+      cart?.empty &&
+      topOrder &&
+      topOrder.status === "PLACED" &&
+      !knownOrderIdsRef.current.has(topOrder.order_id)
+    ) {
+      orders.forEach((o) => knownOrderIdsRef.current.add(o.order_id));
+      hadCartItemsRef.current = false;
+      setTab("orders");
+    }
+  }, [cart, orders]);
 
   const loadRestaurants = async (q = searchQuery, c = cuisine) => {
     try {
@@ -111,6 +134,7 @@ export const RightPanel: React.FC<Props> = ({
   const handleClear = async () => {
     setBusy(true);
     try {
+      hadCartItemsRef.current = false;
       onCartChange(await api.clearCart(token));
     } finally {
       setBusy(false);
@@ -129,7 +153,9 @@ export const RightPanel: React.FC<Props> = ({
     setErr(null);
     try {
       const prev = await api.previewOrder(token);
-      await api.placeOrder(token, prev.confirmation_id, prev.requires_high_value_confirmation);
+      const placed = await api.placeOrder(token, prev.confirmation_id, prev.requires_high_value_confirmation);
+      knownOrderIdsRef.current.add(placed.order_id);
+      hadCartItemsRef.current = false;
       onCartChange(await api.getCart(token));
       onOrderChange();
       setTab("orders");

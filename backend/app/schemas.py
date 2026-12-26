@@ -33,9 +33,9 @@ class ProfileUpdateRequest(BaseModel):
 
 
 class EvalTokenRequest(BaseModel):
-    diet: str = Field(default="veg")
-    allergens: list[str] = Field(default_factory=list)
-    city: str = Field(default="Bengaluru")
+    diet: Optional[str] = Field(default="veg")
+    allergens: Optional[list[str]] = Field(default_factory=list)
+    city: Optional[str] = Field(default="Bengaluru")
     budget: Optional[int] = Field(default=None, ge=50, le=50000)
     default_budget: Optional[int] = Field(default=None, ge=50, le=50000)
     address: Optional[str] = None
